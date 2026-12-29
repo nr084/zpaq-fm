@@ -1,6 +1,6 @@
 // UI owns the job list. A worker gets a private engine context, no Panel or
 // console references. Keep progress and cancellation in the job itself.
-static void refreshLocalPanel(Panel&);
+static void refreshLocalPanel(Panel&, std::string_view focus = {});
 struct ArchiveJob {
     fs::path archive, target;
     std::atomic<bool> cancel{false};

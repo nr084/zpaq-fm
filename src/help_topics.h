@@ -10,7 +10,7 @@ F3   Просмотреть файл. Звёздочки обозначают к
 F4   Распаковать архив, при желании по маске.
 F5   Копировать или извлечь выбранное.
 F6   Переместить на диске.
-F7   Создать каталог.
+F7   Создать каталог и поставить на него курсор.
 F8   Удалить выбранное.
 После удаления по F8 курсор переходит на следующую оставшуюся строку или на предыдущую в конце списка.
 F9   Открыть верхнее меню.
@@ -28,7 +28,7 @@ F3   View a file. Asterisks mark the ends of the title bar. On a folder inside a
 F4   Extract an archive, optionally by mask.
 F5   Copy or extract the selection.
 F6   Move on disk.
-F7   Create a directory.
+F7   Create a directory and focus it.
 F8   Delete the selection.
 After F8 deletes the current item, the cursor moves to the next remaining row or to the previous one at the end of the list.
 F9   Open the top menu.

@@ -32,7 +32,7 @@ Version 1.1 lets you save a large folder in one snapshot, keep using both panels
 - **Writes and timestamps** — FM checks the size of staged files before replacement. Optional SHA1 readback and directory modification time restoration are available. Regular copies preserve subsecond precision where supported.
 - **Checksums** — Press Enter on a list or enter *.sha;*.sfv through F9. The live report shows algorithms, matches, mismatches and reasons for skipped checks. Press F2 to isolate issues.
 - **Inside archives** — Search for case-sensitive UTF-8 text, read multipart sets and configure NTFS alternate data streams on Windows. F3 previews files up to 10 MiB.
-- **Settings and help** — F9 opens four groups of ZPAQ options. Clicking a menu item highlights the selected command before its dialog opens. After F8 deletes the current item, the cursor moves to the next remaining row or to the previous one at the end of the list. Import a WCX zpaq.ini profile, configure encryption for new archives and choose what happens on cancellation. F1 covers archive commands, background jobs and checksums.
+- **Settings and help** — F9 opens four groups of ZPAQ options. Clicking a menu item highlights the selected command before its dialog opens. F7 selects the new folder without opening it. After F8 deletes the current item, the cursor moves to the next remaining row or to the previous one at the end of the list. Import a WCX zpaq.ini profile, configure encryption for new archives and choose what happens on cancellation. F1 covers archive commands, background jobs and checksums.
 
 ![Verifying SHA1 and CRC32 across four lists](docs/images/checksums-en.png)
 

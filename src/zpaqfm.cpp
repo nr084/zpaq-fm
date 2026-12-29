@@ -320,7 +320,7 @@ static bool showProgress(const std::string& title,const std::string& detail,
 static std::string capabilities(){return "embedded libzpaq 7.15\nclassic compression levels 0..5; modern levels 0..6\nlist, add/update, extract, test, history, restore, logical deletion, text search, AES-CTR, volume reading\nchecksums: CRC32, MD5, SHA1, SHA224, SHA256, SHA384, SHA512, SHA3-224/256/384/512, BLAKE3\nrecursive selection, separate manifests, UTF-8 names and Unix line endings\nexternal archiver processes: disabled\n";}
 static void pauseMsg(const std::string&); static std::string dialogForm(const std::string&,const std::string&,const std::string& initial={});
 static int key();
-static void scan(Panel&);
+static void scan(Panel&, std::string_view reveal = {});
 static void errorMsg(const std::string&,const std::string&);
 static bool selectPanelPath(Panel& p){
     std::string chosen;
@@ -448,7 +448,7 @@ static void help(const Panel& left,const Panel& right,int active){
     });
 }
 static int key(){return zfm::console::readKey();}
-static void scan(Panel& p) {
+static void scan(Panel& p, std::string_view reveal) {
     p.items.clear(); p.cursor=0;
     if (p.archive) {
         p.items.push_back({"..",true,false,0});
@@ -470,7 +470,7 @@ static void scan(Panel& p) {
     for(fs::directory_iterator it(p.cwd,ec),end; !ec && it!=end; it.increment(ec)){
         const auto& e=*it;
         std::string name=pathText(e.path().filename());
-        if(!filter.empty()&&name.find(filter)==std::string::npos)continue;
+        if(!filter.empty() && name!=reveal && name.find(filter)==std::string::npos)continue;
         // An entry can vanish, be inaccessible or be a cyclic symlink.
         std::error_code statusError;
         const auto status=e.status(statusError);
@@ -773,18 +773,22 @@ static void refreshAfterDelete(Panel& panel){
     if(!found)panel.cursor=before;
 }
 
-static void refreshLocalPanel(Panel& p){
+static void refreshLocalPanel(Panel& p, std::string_view focus){
     // Preserve marks and cursor by name across resorting and insertion.
     if(p.archive) return;
     const auto current = p.cursor < p.items.size() ? p.items[p.cursor].name : std::string{};
     std::set<std::string> selected;
     for(const auto& item : p.items)
         if(item.marked) selected.insert(item.name);
-    scan(p);
+    scan(p,focus);
     for(size_t i=0; i<p.items.size(); ++i){
         auto& item = p.items[i];
         if(item.name == current) p.cursor = i;
         item.marked = selected.count(item.name) != 0;
+    }
+    if(!focus.empty()){
+        for(size_t i=0;i<p.items.size();++i)
+            if(p.items[i].dir && p.items[i].name==focus){p.cursor=i;break;}
     }
 }
 
@@ -973,7 +977,25 @@ static void menuFileAction(Panel& left,Panel& right,int active,size_t item,bool&
     }
     if(item==4){
         if(q.archive){errorMsg(russian()?"Ошибка операции":"Operation error",russian()?"Каталоги внутри архива создаются при добавлении файлов":"Directories inside an archive are created while adding files");return;}
-        std::string n=dialogForm(russian()?"Создание каталога":"Create directory",russian()?"Имя каталога":"Directory name"); if(n.empty())return; fs::path target=q.cwd/fs::u8path(n);if(fs::exists(target)){auto r=resolveConflict(russian()?"Создание каталога":"Create directory",target);if(r.action==0&&fs::is_directory(target)){scan(q);return;}if(r.action!=2)return;target=r.target;} if(!ensureDirectory(target))return;scan(q);return;
+        const auto title=russian()?"Создание каталога":"Create directory";
+        const auto name=dialogForm(title,russian()?"Имя каталога":"Directory name");
+        if(name.empty())return;
+        auto target=q.cwd/fs::u8path(name);
+        if(fs::exists(target)){
+            const auto conflict=resolveConflict(title,target);
+            if(conflict.action==2)target=conflict.target;
+            else if(conflict.action!=0 || !fs::is_directory(target))return;
+        }
+        if(!ensureDirectory(target))return;
+
+        // A nested path selects its visible ancestor without changing the working directory.
+        const auto relative=target.lexically_normal().lexically_relative(q.cwd.lexically_normal());
+        const auto first=relative.begin();
+        const auto focus=first!=relative.end() && *first!=".." && *first!="."
+            ? pathText(*first) : std::string{};
+        refreshLocalPanel(q,focus);
+        if(!o.archive && o.cwd==q.cwd)refreshLocalPanel(o);
+        return;
     }
     if(item==5){
         if(names.empty())return;
