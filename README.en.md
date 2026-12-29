@@ -80,4 +80,8 @@ The writer loads each input file into memory and accepts up to 2,147,479,540 byt
 
 Two panels, engine selection, archive history, masked extraction and checksum verification. Updated product name, Windows icon and automatic checksum filenames. The ZPAQ format is unchanged.
 
-ZPAQ by Matt Mahoney. zpaqfranz © Franco Corbelli. See [NOTICE.txt](NOTICE.txt) for component credits.
+## Acknowledgements
+
+Thank you to Matt Mahoney for creating [ZPAQ](https://github.com/zpaq/zpaq) and the libzpaq library, and to Franco Corbelli for developing [zpaqfranz](https://github.com/fcorbelli/zpaqfranz) and its m4.5 compression method.
+
+[NOTICE.txt](NOTICE.txt)

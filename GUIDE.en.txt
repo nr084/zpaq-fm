@@ -56,4 +56,10 @@ Version 1.0
 
 Two panels, engine selection, archive history, masked extraction and checksum verification. Updated product name, Windows icon and automatic checksum filenames. The ZPAQ format is unchanged.
 
-ZPAQ by Matt Mahoney. zpaqfranz © Franco Corbelli. See NOTICE.txt for component credits.
+Acknowledgements
+
+Thank you to Matt Mahoney for creating ZPAQ and the libzpaq library, and to Franco Corbelli for developing zpaqfranz and its m4.5 compression method.
+
+ZPAQ — https://github.com/zpaq/zpaq
+zpaqfranz — https://github.com/fcorbelli/zpaqfranz
+NOTICE.txt

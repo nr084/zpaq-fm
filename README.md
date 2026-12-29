@@ -80,4 +80,8 @@ zfm --checksum-verify Checksums.sha1
 
 Две панели, выбор движка, история, распаковка по маске и проверка сумм. Обновлены название, значок Windows и регистр автоматически создаваемых имён. Формат ZPAQ сохранён.
 
-ZPAQ — Matt Mahoney. zpaqfranz — © Franco Corbelli. Условия использования компонентов приведены в [NOTICE.txt](NOTICE.txt).
+## Благодарности
+
+Спасибо Мэтту Махони (Matt Mahoney) за создание [ZPAQ](https://github.com/zpaq/zpaq) и библиотеки libzpaq, а Франко Корбелли (Franco Corbelli) — за развитие [zpaqfranz](https://github.com/fcorbelli/zpaqfranz) и метод сжатия m4.5.
+
+[NOTICE.txt](NOTICE.txt)

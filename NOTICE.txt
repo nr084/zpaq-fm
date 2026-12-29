@@ -6,3 +6,8 @@ libdivsufsort-lite attribution and terms are in vendor/zpaq/COPYING.
 zpaqfranz 66.1, Copyright (c) 2022-2025 Franco Corbelli.
 See vendor/zpaq/NOTICE.txt and vendor/zpaq/LICENSE for upstream notices.
 The bundled source is in vendor/zpaq. External archivers are for tests only.
+
+Special thanks to Matt Mahoney for ZPAQ and libzpaq
+and to Franco Corbelli for zpaqfranz.
+https://github.com/zpaq/zpaq
+https://github.com/fcorbelli/zpaqfranz
