@@ -21,7 +21,7 @@ Tab меняет панель. Enter открывает каталог или а
 Щелчок и стрелки перемещают курсор без прокрутки, пока он остаётся в видимой области. Колесо прокручивает панель под указателем на три строки за шаг, не переключая активную панель. В правом нижнем углу каждой панели показано свободное место и ёмкость диска.
 Alt+F1 и Alt+F2 выбирают путь слева и справа.
 Alt+H создаёт контрольные суммы, Alt+V проверяет их.
-A — о программе. B — фоновые задания.
+A — о программе.
 
 Если SSH-клиент перехватывает F1–F10, в панелях используйте цифры 1–9 и 0. Для проверки клавиш запустите zfm --key-test.)help":R"help(F1   Help. Select a topic and press Enter.
 F2   Add files to an archive.
@@ -40,7 +40,7 @@ Tab switches panels. Enter opens a folder or archive. Backspace goes up one leve
 Clicks and arrow keys move the cursor without scrolling while it stays in view. The wheel scrolls the panel under the pointer by three rows per notch without switching the active panel. Each panel shows free space and drive capacity in its lower right corner.
 Alt+F1 and Alt+F2 choose the left and right paths.
 Alt+H creates checksums. Alt+V verifies them.
-A opens About. B shows background jobs.
+A opens About.
 
 If your SSH client intercepts F1–F10, use 1–9 and 0 in the panels. Run zfm --key-test to inspect the keys received.)help"},
         {'2',ru?"CRC32 и контрольные суммы":"CRC32 and checksums",ru?R"help(F9 → Команда → Создать контрольные суммы (Alt+H)
@@ -218,23 +218,15 @@ Select an archive on disk or open it. This checks archive data without extractin
 F9 → Command → Find text in archive
 Enter an exact UTF-8 string. The search is case-sensitive and lists files containing that string in the current state of an indexed archive.
 Search is available directly from the Command menu.)help"},
-        {'B',ru?"Фоновые задания и настройки":"Background jobs and settings",ru?R"help(F9 → Настройки → ZPAQ · Фоновые задания
+        {'S',ru?"Настройки":"Settings",ru?R"help(F9 → Настройки
 
-Включите фоновую упаковку и извлечение. Нажмите B или выберите «Команда» → «Фоновые задания». Выберите задание и нажмите Enter для запроса отмены.
-При отмене упаковки из панелей незавершённое обновление отбрасывается.
-
-F9 → Настройки
-Внизу окна «Описание параметра» показывает, что изменит выбранная настройка. Выберите строку мышью или стрелками и нажмите Enter, чтобы изменить значение.
+Под списком видно описание выбранного параметра. Выберите строку мышью или стрелками и нажмите Enter. Подсказки для всех 12 алгоритмов доступны и при создании сумм через Alt+H.
 Выберите цветовую схему и язык интерфейса. «Сохранить настройки» записывает профиль zfm.ini. В «О программе» показаны версии движков и сборки.
 
 Z-PAQ File Manager (ZPAQ-fm) · © nr084
-Спасибо Matt Mahoney за ZPAQ и Franco Corbelli за zpaqfranz.)help":R"help(F9 → Settings → ZPAQ · Background jobs
+Спасибо Matt Mahoney за ZPAQ и Franco Corbelli за zpaqfranz.)help":R"help(F9 → Settings
 
-Enable background packing and extraction. Press B or choose Command → Background jobs. Select a job and press Enter to request cancellation.
-Cancelling packing from the panels discards the unfinished update.
-
-F9 → Settings
-The Setting description box below the list explains what the selected option changes. Click a row or use the arrow keys, then press Enter to change its value.
+The box below the list explains the selected option. Select a row with the mouse or arrow keys and press Enter. All 12 checksum descriptions are also available when creating checksums with Alt+H.
 Choose the color scheme and interface language. Save settings writes the zfm.ini profile. About shows the engine versions and build information.
 
 Z-PAQ File Manager (ZPAQ-fm) · © nr084

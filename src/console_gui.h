@@ -119,6 +119,7 @@ FormResult form(const std::string& title, const std::string& prompt,
                 const std::string& background, const std::string& initial = {},
                 const std::vector<std::string>& buttons = {"OK", "Cancel"},
                 const std::string& secondPrompt = {}, const std::string& secondInitial = {}, bool secret=false);
+void descriptionBox(int x,int y,int width,int rows,const std::string& title,const std::string& text);
 struct DescribedItem { std::string label, description; };
 int describedSelect(const std::string& title,const std::string& subtitle,
                     const std::vector<DescribedItem>& items,int initial,
@@ -128,7 +129,7 @@ struct ChecksumChoice {
     int algorithm=-1;
     bool perFile=false, perDirectory=false, unixFormat=false;
 };
-ChecksumChoice checksumDialog(const std::vector<std::string>& algorithms,
+ChecksumChoice checksumDialog(const std::vector<DescribedItem>& algorithms,
                               ChecksumChoice initial, bool russian,
                               const std::function<void()>& redraw);
 struct SortChoice { int index; bool reverse; };

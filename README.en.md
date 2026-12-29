@@ -24,15 +24,15 @@ A two-panel file manager for Windows, Linux and macOS. Open a ZPAQ archive like 
 
 ## What’s new since 1.0
 
-Version 1.1 lets you save a large folder in one snapshot, keep using both panels and verify the result against multiple checksum lists. The ZPAQ format is unchanged.
+Version 1.1 lets you save a large folder in one snapshot and verify the result against multiple checksum lists. The ZPAQ format is unchanged.
 
 - **Large files** — Version 1.0 loaded each file into memory. F2 now processes data in blocks and saves the entire selection, including empty folders, in one snapshot. Adjust block size and content comparison.
 - **History and recovery** — Browse versions by number or UTC date. Switch between changes and the complete tree. F8 records a deletion in a new snapshot. The --restore command appends an earlier state while preserving history.
-- **Background jobs** — Enable background mode and press B to view or cancel jobs. F4 extracts multiple archives in sequence. Copy and extract dialogs show throughput and processed bytes. Resizing the terminal redraws the panels.
+- **Operation progress** — F4 extracts multiple archives in sequence. Copy and extract dialogs show throughput and processed bytes. Resizing the terminal redraws the panels.
 - **Writes and timestamps** — FM checks the size of staged files before replacement. Optional SHA1 readback and directory modification time restoration are available. Regular copies preserve subsecond precision where supported.
 - **Checksums** — Press Enter on a list or enter *.sha;*.sfv through F9. The live report shows algorithms, matches, mismatches and reasons for skipped checks. Press F2 to isolate issues.
 - **Inside archives** — Search for case-sensitive UTF-8 text, read multipart sets and configure NTFS alternate data streams on Windows. F3 previews files up to 10 MiB.
-- **Settings and help** — F9 → Settings gives direct access to ZPAQ packing, encryption, history, extraction and background jobs. A box below the list explains each setting. Set a password for the session or enter one for each new archive. Clicking a menu item highlights the selected command before its dialog opens. F7 selects the new folder without opening it. After F8 deletes the current item, the cursor moves to the next remaining row or to the previous one at the end of the list. Import a WCX zpaq.ini profile, verify extracted files and restore directory timestamps. F1 covers archive commands, background jobs and checksums.
+- **Settings and help** — F9 → Settings gives direct access to ZPAQ packing, encryption, history and extraction. Each setting has a short description. Compare all 12 checksum algorithms in Settings or press Alt+H. Set a password for the session or enter one for each new archive. Clicking a menu item highlights the selected command before its dialog opens. F7 selects the new folder without opening it. After F8 deletes the current item, the cursor moves to the next remaining row or to the previous one at the end of the list. Import a WCX zpaq.ini profile, verify extracted files and restore directory timestamps. F1 covers archive commands, settings and checksums.
 
 ![Verifying SHA1 and CRC32 across four lists](docs/images/checksums-en.png)
 
@@ -117,12 +117,12 @@ Windows stores zfm.ini next to the executable. Linux uses the program directory 
 
 ## ZPAQ options in 1.1
 
-Open F9 → Settings and choose a ZPAQ section. The Setting description box below the list explains what the selected option changes. Click a row or use the arrow keys, then press Enter to change its value. Settings are saved in zfm.ini. Place zpaq.ini beside the profile to import WCX defaults. Saved FM settings take priority. To import explicitly, run zfm --import-wcx zpaq.ini.
+Open F9 → Settings and choose a ZPAQ section. The box below the list explains each option. Find descriptions of all 12 algorithms in Settings and in the Alt+H checksum dialog. Click a row or use the arrow keys, then press Enter to change its value. Settings are saved in zfm.ini. Place zpaq.ini beside the profile to import WCX defaults. Saved FM settings take priority. To import explicitly, run zfm --import-wcx zpaq.ini.
 
 - Packing. F2 writes the selection as one snapshot, including empty directories. Large files are split into blocks. Automatic block sizes are 16 MiB for levels 0–1 and 64 MiB otherwise. Enable content comparison if files may change without a change in size or timestamp.
 - History. Enable all versions and open an archive. Folders use version numbers or UTC dates. They show changes by default. Enable full snapshots to restore the complete tree. Optional folders show the latest state and a custom version. F8 in normal view records a deletion. Earlier snapshots remain available. Ordinary F2 updates preserve other entries. Choosing an earlier base version undoes later changes in a new snapshot after confirmation.
 - ZPAQ · Extraction. F3 previews a file up to 10 MiB. Asterisks mark the ends of the viewer title bar. F5 extracts a selection. The Command menu includes history, verification and case-sensitive UTF-8 content search. Set the digit count to three for part001.zpaq and open the first volume. Multi-volume archives are read-only. Windows can store and restore NTFS streams with the base file when ADS options are enabled.
-- Background jobs. Enable background packing and extraction to continue using the panels. Press B to view jobs or cancel a selected job. Multiple archives selected in a single F4 operation are extracted sequentially. Cancelling a pack operation from the panels discards the unfinished update.
+- Operation progress. Multiple archives selected in a single F4 operation are extracted sequentially. Cancelling a pack operation from the panels discards the unfinished update.
 
 Under ZPAQ · Encryption choose Set password until exit. Enter the password, press Enter and confirm it. After restart FM asks again when creating an archive. Choose Ask when creating an archive to use different passwords. No encryption clears the session key. Only the encryption flag is saved in the INI file. Existing archives retain their original protection. For CLI operations use the ZFM_PASSWORD environment variable and clear it afterwards. Avoid placing passwords on the command line.
 

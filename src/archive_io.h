@@ -18,7 +18,6 @@ static Secret deriveSecret(const std::string& value){
     return result;
 }
 // The optional session key is never part of Options or an INI profile.
-// Workers inherit only the key bound to their own archive.
 static thread_local std::unique_ptr<Secret> creationKey;
 void newArchivePassword(const std::string& value){
     creationKey.reset();
@@ -117,12 +116,3 @@ public:
         return done;
     }
 };
-
-std::function<void()> workerContext(const fs::path& archive){
-    std::map<fs::path,Secret> saved;
-    auto it=keys.find(identity(archive));
-    if(it!=keys.end())saved.insert(*it);
-    return [config=options,engine=selectedEngine,saved]{
-        configure(config);setEngine(engine);keys=saved;
-    };
-}

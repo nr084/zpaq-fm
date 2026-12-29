@@ -11,8 +11,7 @@ int main()try{
     namespace a=zfm::archive;
     REQUIRE(fs::create_directory("case"));
     fs::current_path("case");
-    gSettings.plugin={{"Threads","2"},{"BlockSize","0"},{"ForceAddIdenticalFiles","1"},
-        {"Background","1"},{"BackgroundOpWarning","0"}};
+    gSettings.plugin={{"Threads","2"},{"BlockSize","0"},{"ForceAddIdenticalFiles","1"}};
     applyOptions();
     std::ofstream("one.txt")<<"first";
     std::ofstream("keep.txt")<<"keep";
@@ -58,22 +57,17 @@ int main()try{
     gSettings.plugin["ShowAllVersions"]="0";
     applyOptions();
     a::password("new.zpaq","secret");
-    REQUIRE(queueJob("new.zpaq","new.zpaq",true,[sources](auto& stop,auto& stats){
-        return a::pack("new.zpaq",sources,1,stats,stop);
-    }));
+    a::Stats encryptedStats;
+    REQUIRE(a::pack("new.zpaq",sources,1,encryptedStats));
     a::forget("new.zpaq");
-    REQUIRE(queueJob("a.zpaq","async",false,[](auto& stop,auto&){
-        return a::extract("a.zpaq","async",stop);
-    }));
+    REQUIRE(a::extract("a.zpaq","restored"));
     gSettings.engine="franz";applyOptions();
-    for(auto& task:jobs)REQUIRE(task->result.get());
-    jobs.clear();
     REQUIRE(a::encrypted("new.zpaq"));
     a::password("new.zpaq","secret");
     REQUIRE(a::verify("new.zpaq"));
-    REQUIRE(bytes("async/one.txt")=="second");
-    REQUIRE(!fs::exists("async/keep.txt"));
-    std::cout<<"concurrent pack, extract and isolated password OK\n";
+    REQUIRE(bytes("restored/one.txt")=="second");
+    REQUIRE(!fs::exists("restored/keep.txt"));
+    std::cout<<"foreground pack, extract and password OK\n";
     REQUIRE(a::add("new.zpaq","keep.txt",6));
     REQUIRE(a::verify("new.zpaq"));
     gSettings.plugin["AlwaysStoreFullPaths"]="1";

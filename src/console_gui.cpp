@@ -1237,6 +1237,19 @@ void showHelp(const std::vector<HelpTopic>& topics,bool ru,const std::string& ba
     }
 }
 
+static void drawDescription(int x,int y,int width,int rows,const std::string& title,
+                            const std::vector<std::string>& lines){
+    const std::string white="\x1b[0;107;30m",edge="\x1b[0;107;90m";
+    auto at=[&](int row){return "\x1b["+std::to_string(y+row)+";"+std::to_string(x)+"H";};
+    paint()<<at(0)<<dialogHeading(width,title,white);
+    for(int i=0;i<rows;++i)
+        paint()<<at(i+1)<<edge<<"│ "<<white<<pad(i<int(lines.size())?lines[i]:"",width-4)<<edge<<" │";
+    paint()<<at(rows+1)<<edge<<"└"<<rule(width-2)<<"┘\x1b[0m";
+}
+void descriptionBox(int x,int y,int width,int rows,const std::string& title,const std::string& text){
+    drawDescription(x,y,width,rows,title,wrapDescription(text,width-4));
+}
+
 int describedSelect(const std::string& title,const std::string& subtitle,
                     const std::vector<DescribedItem>& items,int initial,
                     const std::function<void()>& redraw,bool horizontal){
@@ -1247,7 +1260,7 @@ int describedSelect(const std::string& title,const std::string& subtitle,
     int current=std::clamp(initial,0,count-1),first=0,helpRows=0;
     std::pair<int,int> previous{};
     std::vector<std::vector<std::string>> descriptions;
-    const std::string panel="\x1b[0;47;30m",help="\x1b[0;107;30m";
+    const std::string panel="\x1b[0;47;30m";
     for(;;){
         const auto size=terminalSize();
         const int available=std::min(58,size.first-2);
@@ -1286,11 +1299,8 @@ int describedSelect(const std::string& title,const std::string& subtitle,
         }else for(int i=0;i<visible;++i)
             line(i+1,panel,items[first+i].label,first+i==current);
         paint()<<at(visible+1)<<panel<<"\x1b[90m└"<<rule(inner)<<"┘";
-        paint()<<at(visible+2)<<dialogHeading(box,subtitle,help);
-        const auto& lines=descriptions[current];
-        for(int i=0;i<helpRows;++i)
-            line(visible+3+i,help,i<int(lines.size())?lines[i]:"",false);
-        paint()<<at(visible+3+helpRows)<<help<<"\x1b[90m└"<<rule(inner)<<"┘\x1b[0m"<<std::flush;
+        drawDescription(x,y+visible+2,box,helpRows,subtitle,descriptions[current]);
+        paint()<<std::flush;
         const int c=readKey();
         if(c==27||c==keyF10)return -1;
         if(c==13)return current;
@@ -1308,7 +1318,7 @@ int describedSelect(const std::string& title,const std::string& subtitle,
     }
 }
 
-ChecksumChoice checksumDialog(const std::vector<std::string>& algorithms,
+ChecksumChoice checksumDialog(const std::vector<DescribedItem>& algorithms,
                               ChecksumChoice value, bool ru,
                               const std::function<void()>& redraw) {
     beginModal();
@@ -1323,7 +1333,8 @@ ChecksumChoice checksumDialog(const std::vector<std::string>& algorithms,
     const std::string ok="< OK >",cancel=ru?"< Отмена >":"< Cancel >";
     const std::string base="\x1b[0;47;30m",frame="\x1b[0;47;90m";
     enum Focus {List,Options,Accept,Cancel};
-    int focus=List,option=0,first=0;
+    int focus=List,option=0,first=0,helpRows=0;
+    std::vector<std::vector<std::string>> descriptions;
     std::pair<int,int> previous{};
     auto toggle=[&]{
         if(option==0){value.perFile=!value.perFile; if(value.perFile)value.perDirectory=false;}
@@ -1332,13 +1343,20 @@ ChecksumChoice checksumDialog(const std::vector<std::string>& algorithms,
     };
     for(;;){
         const auto [width,height]=terminalSize();
+        const int box=std::min(56,width-2);
         if(previous!=std::make_pair(width,height)){
             redraw();
             previous={width,height};
+            descriptions.clear();
+            helpRows=1;
+            for(const auto& item:algorithms){
+                descriptions.push_back(wrapDescription(item.description,box-4));
+                helpRows=std::max(helpRows,int(descriptions.back().size()));
+            }
         }
-        const int visible=std::min(count,height-10),rows=visible+9;
+        const int visible=std::min(count,std::max(1,height-11-helpRows)),rows=visible+9;
         first=std::clamp(first,std::max(0,value.algorithm-visible+1),std::min(value.algorithm,count-visible));
-        const int box=std::min(56,width-2),inner=box-2,x=(width-box)/2+1,y=(height-rows)/2+1;
+        const int inner=box-2,x=(width-box)/2+1,y=(height-rows-helpRows-2)/2+1;
         const int options=visible+2,buttons=options+5;
         const int okX=x+(box-int(textWidth(ok)+textWidth(cancel))-4)/2,cancelX=okX+int(textWidth(ok))+4;
         auto at=[&](int row,int col=0){
@@ -1352,7 +1370,7 @@ ChecksumChoice checksumDialog(const std::vector<std::string>& algorithms,
         for(int r=0;r<visible;++r){
             const int index=first+r;
             const bool chosen=index==value.algorithm;
-            auto name=algorithms[index];
+            auto name=algorithms[index].label;
             std::replace(name.begin(),name.end(),'_','-');
             auto label=(chosen?"(*) ":"( ) ")+name;
             if(visible==count || !chosen){
@@ -1371,7 +1389,9 @@ ChecksumChoice checksumDialog(const std::vector<std::string>& algorithms,
                <<at(buttons)<<frame<<"│"<<std::string(inner,' ')<<"│"
                <<at(buttons,okX-x)<<(focus==Accept?dialogButtonSelected:base)<<ok
                <<at(buttons,cancelX-x)<<(focus==Cancel?dialogButtonSelected:base)<<cancel
-               <<at(rows-1)<<frame<<"└"<<rule(inner)<<"┘\x1b[0m"<<std::flush;
+               <<at(rows-1)<<frame<<"└"<<rule(inner)<<"┘\x1b[0m";
+        drawDescription(x,y+rows,box,helpRows,ru?"Описание алгоритма":"Algorithm description",descriptions[value.algorithm]);
+        paint()<<std::flush;
         const int c=readKey();
         if(c==27 || c==keyF10)return {};
         if(c==13 || (c==' ' && focus>=Accept))return focus==Cancel?ChecksumChoice{}:value;

@@ -18,7 +18,6 @@ struct Options {
     std::string format="$Y-$M-$D-$h-$m-$s", latest="00000000", until="_Until";
     int untilVersion=0;
 };
-std::function<void()> workerContext(const std::filesystem::path&);
 void configure(const Options&);
 bool encrypted(const std::filesystem::path&);
 void newArchivePassword(const std::string&);

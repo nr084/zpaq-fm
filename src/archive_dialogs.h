@@ -91,7 +91,6 @@ static bool visibleSetting(const ArchiveSetting& item,int group){
     if(key=="DefaultViewDirName" || key=="DefaultViewIncludeDeleted")return enabled("ShowArchiveDefaultView");
     if(key=="CustomUntilDirName" || key=="UntilVersion")return enabled("CustomUntilListing");
     if(key=="StoreDriveLetters")return enabled("AlwaysStoreFullPaths");
-    if(key=="BackgroundOpWarning")return enabled("Background");
     return true;
 }
 static void archiveSettingsDialog(Panel& left,Panel& right,int active,int group){
@@ -101,8 +100,8 @@ static void archiveSettingsDialog(Panel& left,Panel& right,int active,int group)
     };
     const bool ru=russian();
     const std::vector<std::string> groups=ru?
-        std::vector<std::string>{"ZPAQ · Упаковка","ZPAQ · История","ZPAQ · Распаковка","ZPAQ · Фоновые задания"}:
-        std::vector<std::string>{"ZPAQ · Packing","ZPAQ · History","ZPAQ · Extraction","ZPAQ · Background jobs"};
+        std::vector<std::string>{"ZPAQ · Упаковка","ZPAQ · История","ZPAQ · Распаковка"}:
+        std::vector<std::string>{"ZPAQ · Packing","ZPAQ · History","ZPAQ · Extraction"};
     int choice=0;
     for(;;){
         std::vector<zfm::console::DescribedItem> names;

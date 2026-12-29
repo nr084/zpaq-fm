@@ -58,7 +58,6 @@ static const char* FRANZ = "66.1";
 struct Settings { std::string lang="ru"; std::string theme="norton"; std::string engine="classic"; std::map<std::string,std::string> plugin; };
 static Settings gSettings;
 #include "archive_settings.h"
-#include <future>
 #include <atomic>
 
 static const zfm::Palette& palette(){return zfm::palettes[zfm::paletteIndex(gSettings.theme)];}
@@ -156,7 +155,7 @@ static void readIni(const fs::path& path,bool plugin){
         const auto sep=line.find('=');
         if(!enabled || sep==std::string::npos || !sep)continue;
         const auto key=line.substr(0,sep),value=line.substr(sep+1);
-        if(key=="SetEncoding")continue;
+        if(key=="SetEncoding" || key=="Background" || key=="BackgroundOpWarning")continue;
         if(!plugin && key=="language")gSettings.lang=value;
         else if(!plugin && key=="theme")gSettings.theme=value;
         else if(!plugin && key=="engine")gSettings.engine=value;
@@ -171,10 +170,35 @@ static void readIni(const fs::path& path,bool plugin){
             gSettings.plugin[key]=value;
     }
 }
-static const std::vector<std::string> checksumAlgorithms={
-    "CRC32","MD5","SHA1","SHA224","SHA256","SHA384","SHA512",
-    "SHA3_224","SHA3_256","SHA3_384","SHA3_512","BLAKE3"
+struct ChecksumInfo {const char *name,*ru,*en;};
+static constexpr ChecksumInfo checksumInfo[]={
+    {"CRC32","Для списков SFV. Быстро обнаруживает случайные ошибки копирования.","Use for SFV lists. Quickly detects accidental copying errors."},
+    {"MD5","Для старых списков MD5. Если создаёте новый список для обмена, выберите SHA256.","Use for older MD5 lists. For a new list to share, choose SHA256."},
+    {"SHA1","По умолчанию в FM. Подходит для сверки со старыми списками .sha и .sha1.","The FM default. Use with existing .sha and .sha1 lists."},
+    {"SHA224","Короткая сумма семейства SHA-2. Выберите для списка, где указан SHA224.","A short SHA-2 checksum. Use when the list specifies SHA224."},
+    {"SHA256","Удобный выбор для обмена файлами. Можно сверить результат командой sha256sum.","A good choice for sharing files. Check the result with sha256sum."},
+    {"SHA384","Для списков SHA384. Сумма длиннее SHA256 и короче SHA512.","Use for SHA384 lists. The result is longer than SHA256 but shorter than SHA512."},
+    {"SHA512","Самая длинная сумма SHA-2 в FM. Выберите для сверки с sha512sum.","The longest SHA-2 checksum in FM. Choose it to compare with sha512sum."},
+    {"SHA3_224","Короткая сумма SHA-3. При проверке нужен именно SHA3-224, а не SHA224.","A short SHA-3 checksum. Choose it for SHA3-224 lists, which differ from SHA224."},
+    {"SHA3_256","Для списков SHA3-256. Длина совпадает с SHA256, но результат другой.","Use for SHA3-256 lists. Same length as SHA256, different result."},
+    {"SHA3_384","Для сверки с SHA3-384. В списке должно быть 96 цифр и букв на одну сумму.","Use for SHA3-384 lists. Each checksum has 96 hexadecimal characters."},
+    {"SHA3_512","Самая длинная сумма SHA-3 в FM. Для проверки выберите программу с поддержкой SHA3-512.","The longest SHA-3 checksum in FM. Use a tool that supports SHA3-512 to verify it."},
+    {"BLAKE3","Быстрый вариант для больших файлов. Для сверки подойдёт b3sum.","A fast choice for large files. Verify the result with b3sum."},
 };
+static const auto checksumAlgorithms=[]{
+    std::vector<std::string> names;
+    for(const auto& item:checksumInfo)names.emplace_back(item.name);
+    return names;
+}();
+static std::vector<zfm::console::DescribedItem> checksumChoices(bool ru){
+    std::vector<zfm::console::DescribedItem> choices;
+    for(const auto& item:checksumInfo){
+        std::string label=item.name;
+        std::replace(label.begin(),label.end(),'_','-');
+        choices.push_back({label,ru?item.ru:item.en});
+    }
+    return choices;
+}
 static int checksumIndex(){
     auto name=gSettings.plugin["ChecksumAlgorithm"];
     while(!name.empty() && std::isspace(static_cast<unsigned char>(name.back())))name.pop_back();
@@ -582,7 +606,6 @@ struct ConflictResult { int action=3; fs::path target; };
 static ConflictResult resolveConflict(const std::string& operation,const fs::path& existing);
 static std::vector<std::string> marked(const Panel& p) { std::vector<std::string> r; for(auto const& i:p.items) if(i.marked&&i.name!="..") r.push_back(i.name); if(r.empty()&&p.cursor<p.items.size()&&p.items[p.cursor].name!="..") r.push_back(p.items[p.cursor].name); return r; }
 #include "archive_dialogs.h"
-#include "archive_jobs.h"
 static void addArchive(Panel& left,Panel& right,int active){
     Panel& current=active?right:left; Panel& other=active?left:right; Panel& source=current.archive?other:current; auto names=marked(source);
     if(source.archive||names.empty()){errorMsg(russian()?"Ошибка":"Error",russian()?"Выберите файлы или каталоги на диске":"Select files or directories on disk");return;}
@@ -630,9 +653,6 @@ static void addArchive(Panel& left,Panel& right,int active){
         for(auto& name:names)paths.push_back(source.cwd/fs::u8path(name));
         auto files=collectSources(target,paths);
         if(files.empty())throw std::runtime_error("No input files");
-        if(queueJob(target,target,true,[target,files,level,rollback](auto& stop,auto& stats){
-            return zfm::archive::pack(target,files,level,stats,stop,rollback);
-        }))return;
         if(!showProgress(russian()?"Упаковка":"Packing",pathText(target.filename()),0,1,themePanel(),true))return;
         zfm::archive::Stats stats;
         bool cancelled=false;
@@ -719,9 +739,6 @@ static void extractPanel(const Panel& q,Panel& other,bool copy){
         }
         if(!ensureDirectory(dest))return;
         bool browsing=!prefix.empty() || (copy && !names.empty());
-        if(queueJob(q.archivePath,dest,false,[path=q.archivePath,dest,selected,prefix,browsing](auto& stop,auto&){
-            return zfm::archive::extractSelected(path,dest,selected,prefix,stop,browsing);
-        }))return;
         const auto count=std::count_if(selected.begin(),selected.end(),[](const auto& path){
             return !path.empty() && path.back()!='/' && path.back()!='\\';
         });
@@ -755,12 +772,6 @@ static void unpackSelection(Panel& q, Panel& other){
         fs::path archive=q.cwd/fs::u8path(name);
         if(!unlock(archive))return;
         ReleasePassword release{archive};
-        if(names.size()==1 && queueJob(archive,dest,false,[archive,dest,mask](auto& stop,auto&){
-            if(mask.all())return zfm::archive::extract(archive,dest,stop);
-            auto files=zfm::archive::selectNames(archive,{},{});
-            files.erase(std::remove_if(files.begin(),files.end(),[&](const auto& p){return !mask.includes(p);}),files.end());
-            return zfm::archive::extractSelected(archive,dest,files,{},stop);
-        }))return;
         if(!runExtraction([&](auto stop){
             if(mask.all())return zfm::archive::extract(archive,dest,stop);
             auto files=zfm::archive::selectNames(archive,{},{});
@@ -803,7 +814,7 @@ static void refreshAfterDelete(Panel& panel){
     if(!found)panel.cursor=before;
 }
 
-static void refreshLocalPanel(Panel& p, std::string_view focus){
+static void refreshLocalPanel(Panel& p, std::string_view focus = {}){
     // Preserve marks and cursor by name across resorting and insertion.
     if(p.archive) return;
     const auto current = p.cursor < p.items.size() ? p.items[p.cursor].name : std::string{};
@@ -853,7 +864,7 @@ static void checksumDialog(Panel& left,Panel& right,int active,bool verify,bool 
         const auto [width,height]=terminalSize();
         drawDesktop(left,right,active,width,height,-1);
     };
-    const auto choice=zfm::console::checksumDialog(checksumAlgorithms,
+    const auto choice=zfm::console::checksumDialog(checksumChoices(russian()),
         {checksumIndex(),settings["ChecksumSeparateFiles"]=="1",
          settings["ChecksumSeparateDirectories"]=="1",settings["ChecksumUnix"]=="1"},russian(),redraw);
     if(choice.algorithm<0)return;
@@ -1051,24 +1062,35 @@ static void menuFileAction(Panel& left,Panel& right,int active,size_t item,bool&
 }
 
 enum class SettingAction { Engine,Theme,Language,Level,Checksum,Delete,About,Save,
-                           Pack,History,Extract,Jobs,Encryption,Rule };
-struct SettingCommand {SettingAction action;const char *ru,*en;};
+                           Pack,History,Extract,Encryption,Rule };
+struct SettingCommand {SettingAction action;const char *ru,*en,*hintRu="",*hintEn="";};
 static const SettingCommand settingsMenu[]={
-    {SettingAction::Engine,"Движок упаковки...","Packing engine..."},
-    {SettingAction::Level,"Уровень сжатия...","Compression level..."},
-    {SettingAction::Pack,"ZPAQ · Упаковка...","ZPAQ · Packing..."},
-    {SettingAction::Encryption,"ZPAQ · Шифрование","ZPAQ · Encryption"},
-    {SettingAction::History,"ZPAQ · История...","ZPAQ · History..."},
-    {SettingAction::Extract,"ZPAQ · Распаковка...","ZPAQ · Extraction..."},
-    {SettingAction::Jobs,"ZPAQ · Фоновые задания...","ZPAQ · Background jobs..."},
+    {SettingAction::Engine,"Движок упаковки...","Packing engine...",
+        "Выберите движок для записи архива. Оба читают формат ZPAQ.","Choose the packing engine. Both use the ZPAQ format."},
+    {SettingAction::Level,"Уровень сжатия...","Compression level...",
+        "Выберите баланс между скоростью и размером архива.","Choose a balance between speed and archive size."},
+    {SettingAction::Pack,"ZPAQ · Упаковка...","ZPAQ · Packing...",
+        "Настройте размер блока, хранение путей и сравнение файлов.","Set block size, stored paths and file comparison."},
+    {SettingAction::Encryption,"ZPAQ · Шифрование","ZPAQ · Encryption",
+        "Задайте пароль для новых архивов или отключите шифрование.","Set a password for new archives or turn encryption off."},
+    {SettingAction::History,"ZPAQ · История...","ZPAQ · History...",
+        "Выберите, как показывать версии и удалённые файлы.","Choose how to display versions and deleted files."},
+    {SettingAction::Extract,"ZPAQ · Распаковка...","ZPAQ · Extraction...",
+        "Настройте проверку записи, даты папок и чтение томов.","Set write checks, folder dates and volume numbering."},
     {SettingAction::Rule,"──","──"},
-    {SettingAction::Checksum,"Алгоритм контрольных сумм...","Checksum algorithm..."},
-    {SettingAction::Delete,"Подтверждение удаления...","Delete confirmation..."},
-    {SettingAction::Theme,"Цветовая схема...","Color scheme..."},
-    {SettingAction::Language,"Язык интерфейса...","Interface language..."},
+    {SettingAction::Checksum,"Алгоритм контрольных сумм...","Checksum algorithm...",
+        "Выберите алгоритм по умолчанию для создания сумм по Alt+H.","Choose the default algorithm for creating checksums with Alt+H."},
+    {SettingAction::Delete,"Подтверждение удаления...","Delete confirmation...",
+        "Нужно ли спрашивать разрешение перед удалением с диска по F8?","Choose whether F8 asks before deleting files from disk."},
+    {SettingAction::Theme,"Цветовая схема...","Color scheme...",
+        "Выберите цвета панелей, меню и курсора.","Choose colours for the panels, menu and cursor."},
+    {SettingAction::Language,"Язык интерфейса...","Interface language...",
+        "Выберите язык меню, подсказок и справки.","Choose the language of menus, tips and help."},
     {SettingAction::Rule,"──","──"},
-    {SettingAction::Save,"Сохранить настройки","Save settings"},
-    {SettingAction::About,"О программе...","About..."}
+    {SettingAction::Save,"Сохранить настройки","Save settings",
+        "Запишите текущие настройки в файл zfm.ini.","Save the current settings to zfm.ini."},
+    {SettingAction::About,"О программе...","About...",
+        "Посмотрите версии программы и движков, дату сборки и автора.","View app and engine versions, build date and credits."}
 };
 static std::vector<std::string> settingsLabels(){
     std::vector<std::string> labels;
@@ -1088,13 +1110,13 @@ static void configurationDialog(Panel& left,Panel& right,int active,SettingActio
         const auto [width,height]=terminalSize();
         drawDesktop(left,right,active,width,height,-1);
     };
+    const bool ru=russian();
     using A=SettingAction;
     switch(choice){
         case A::Rule:return;
         case A::Pack:return archiveSettingsDialog(left,right,active,0);
         case A::History:return archiveSettingsDialog(left,right,active,1);
         case A::Extract:return archiveSettingsDialog(left,right,active,2);
-        case A::Jobs:return archiveSettingsDialog(left,right,active,3);
         case A::Encryption:return encryptionDialog(redraw);
         case A::About:return about();
         case A::Save:return saveSettings();
@@ -1108,12 +1130,21 @@ static void configurationDialog(Panel& left,Panel& right,int active,SettingActio
         if(n>=0)gSettings.engine=n==0?"classic":"franz";
     }
     else if(choice==A::Theme){
-        std::vector<std::string> themes;
-        for(const auto& scheme:zfm::palettes)themes.emplace_back(scheme.name);
-        const int n=zfm::console::select(russian()?"Цветовая схема":"Color scheme",themes,themePanel(),zfm::paletteIndex(gSettings.theme));
+        const int n=zfm::console::describedSelect(ru?"Цветовая схема":"Color scheme",settingHelpTitle(),{
+            {"Norton",ru?"Синие панели и голубой курсор в стиле классических файловых менеджеров.":"Classic blue panels with a cyan cursor."},
+            {"Green",ru?"Чёрный фон с зелёной строкой меню и ярко-зелёным курсором.":"Black panels with a green menu bar and a bright green cursor."},
+            {"Amber",ru?"Жёлтый курсор на чёрном фоне. Архивы выделены белым.":"Yellow cursor on black. Archive names appear in white."},
+            {"Mono",ru?"Чёрный, белый и оттенки серого. Подходит для терминалов с ограниченной палитрой.":"Black, white and grey. Useful on terminals with limited colour support."}
+        },zfm::paletteIndex(gSettings.theme),redraw);
         if(n>=0)gSettings.theme=zfm::palettes[n].id;
     }
-    else if(choice==A::Language){std::vector<std::string> langs={"Русский","English"};int n=zfm::console::select("Language / Язык",langs,themePanel(),russian()?0:1);if(n>=0)gSettings.lang=n==0?"ru":"en";}
+    else if(choice==A::Language){
+        int n=zfm::console::describedSelect("Language / Язык",settingHelpTitle(),{
+            {"Русский",ru?"Меню, подсказки и справка будут на русском языке.":"Use Russian for menus, tips and help."},
+            {"English",ru?"Меню, подсказки и справка будут на английском языке.":"Use English for menus, tips and help."}
+        },ru?0:1,redraw);
+        if(n>=0)gSettings.lang=n==0?"ru":"en";
+    }
     else if(choice==A::Level){
         // Adapted from the WCX language resources 5001 and 5016.
         using Items=std::vector<zfm::console::DescribedItem>;
@@ -1140,11 +1171,17 @@ static void configurationDialog(Panel& left,Panel& right,int active,SettingActio
         if(n>=0)gSettings.plugin["CompressionLevel"]=std::to_string(n);
     }
     else if(choice==A::Checksum){
-        int n=zfm::console::select(russian()?"Алгоритм контрольных сумм":"Checksum algorithm",
-                                   checksumAlgorithms,themePanel(),checksumIndex());
+        int n=zfm::console::describedSelect(ru?"Алгоритм контрольных сумм":"Checksum algorithm",
+            ru?"Описание алгоритма":"Algorithm description",checksumChoices(ru),checksumIndex(),redraw);
         if(n>=0)gSettings.plugin["ChecksumAlgorithm"]=checksumAlgorithms[n];
     }
-    else if(choice==A::Delete){std::vector<std::string> values=russian()?std::vector<std::string>{"Да","Нет"}:std::vector<std::string>{"Yes","No"};int n=zfm::console::select(russian()?"Подтверждение удаления":"Delete confirmation",values,themePanel(),gSettings.plugin["ConfirmDelete"]=="0"?1:0);if(n>=0)gSettings.plugin["ConfirmDelete"]=n==0?"1":"0";}
+    else if(choice==A::Delete){
+        int n=zfm::console::describedSelect(ru?"Подтверждение удаления":"Delete confirmation",settingHelpTitle(),{
+            {ru?"Да":"Yes",ru?"Перед удалением с диска F8 попросит подтверждение. Это поможет избежать случайного удаления.":"F8 asks before deleting files from disk to help prevent accidental deletion."},
+            {ru?"Нет":"No",ru?"F8 сразу удалит выбранные файлы с диска без корзины. В архиве подтверждение останется.":"F8 deletes files from disk immediately, bypassing the recycle bin. Archive deletion still asks first."}
+        },gSettings.plugin["ConfirmDelete"]=="0"?1:0,redraw,true);
+        if(n>=0)gSettings.plugin["ConfirmDelete"]=n==0?"1":"0";
+    }
     if(!zfm::console::lastDialogCancelled()){applyOptions();saveSettings();}
 }
 static void drawFunctionBar(int W,int H);
@@ -1196,12 +1233,7 @@ static void drawDesktop(const Panel& left,const Panel& right,int active,int W,in
     panel(right,split+1,W-split,H-1,active==1);
     const Panel& current=active?right:left;
     zfm::console::paint()<<ansiAt(H-1,1)<<themeStatus();
-    std::string running;
-    if(!jobs.empty()){
-        int n=jobs.front()->percent;
-        running="[B "+std::to_string(jobs.size())+" "+(n<0?std::string("…"):std::to_string(n)+"%")+"] ";
-    }
-    zfm::console::paint()<<running<<selectionInfo(current,W-int(utf8Width(running)))<<"\x1b[0m";
+    zfm::console::paint()<<selectionInfo(current,W)<<"\x1b[0m";
     drawFunctionBar(W,H);
 }
 static void choosePanelSort(Panel& p){
@@ -1227,7 +1259,7 @@ static int topMenu(Panel& left,Panel& right,int active,int requestedCategory=-1)
     auto itemsFor=[&](int c){
         if(c==0||c==4)return russian()?std::vector<std::string>{"Выбор диска...","Формат списка...","Порядок сортировки...","Фильтр...","────────────────────────","Перечитать панель"}:std::vector<std::string>{"Select drive...","Listing format...","Sort order...","Filter...","────────────────────────","Reread panel"};
         if(c==1)return russian()?std::vector<std::string>{"Просмотр","────────────────────────","Копирование","Переименование","Создание каталога","Удалить","────────────────────────","Распаковать из архива","────────────────────────","Выход"}:std::vector<std::string>{"View","────────────────────────","Copy","Rename","Create directory","Delete","────────────────────────","Unpack archive","────────────────────────","Exit"};
-        if(c==2)return russian()?std::vector<std::string>{"Добавить в архив...","Извлечь из архива...","────────────────────────","Выделить по маске...","Снять выделение по маске...","Инвертировать выбор","Выделить все","Снять выделение со всех","────────────────────────","Создать контрольные суммы...","Проверить контрольные суммы...","История архива...","Проверить архив","Найти текст в архиве...","Фоновые задания..."}:std::vector<std::string>{"Add to archive...","Extract archive...","────────────────────────","Select by mask...","Unselect by mask...","Invert selection","Select all","Unselect all","────────────────────────","Create checksums...","Verify checksums...","Archive history...","Test archive","Find text in archive...","Background jobs..."};
+        if(c==2)return russian()?std::vector<std::string>{"Добавить в архив...","Извлечь из архива...","────────────────────────","Выделить по маске...","Снять выделение по маске...","Инвертировать выбор","Выделить все","Снять выделение со всех","────────────────────────","Создать контрольные суммы...","Проверить контрольные суммы...","История архива...","Проверить архив","Найти текст в архиве..."}:std::vector<std::string>{"Add to archive...","Extract archive...","────────────────────────","Select by mask...","Unselect by mask...","Invert selection","Select all","Unselect all","────────────────────────","Create checksums...","Verify checksums...","Archive history...","Test archive","Find text in archive..."};
         return settingsLabels();
     };
     auto items=itemsFor(cat);
@@ -1244,12 +1276,13 @@ static int topMenu(Panel& left,Panel& right,int active,int requestedCategory=-1)
             labelWidth=std::max(labelWidth,int(utf8Width(items[i])));
             shortcutWidth=std::max(shortcutWidth,int(utf8Width(menuHotkey(cat,i))));
         }
-        const size_t visible=std::min(items.size(),size_t(H-3));
+        const int hintHeight=cat==3?5:0;
+        const size_t visible=std::min(items.size(),size_t(H-3-hintHeight));
         menuTop=std::min(menuTop,items.size()-visible);
         if(cur<menuTop)menuTop=cur;
         if(cur>=menuTop+visible)menuTop=cur-visible+1;
         const int shortcuts=shortcutWidth?shortcutWidth+2:0;
-        const int boxW=std::min(W,std::max(24,labelWidth+shortcuts+4));
+        const int boxW=std::min(W,std::max(cat==3?42:24,labelWidth+shortcuts+4));
         const int x=std::min(menuHeadings(W)[cat].x,W-boxW+1);
         const int textWidth=boxW-4-shortcuts;
         const char* base="\x1b[30;47m";
@@ -1264,6 +1297,12 @@ static int topMenu(Panel& left,Panel& right,int active,int requestedCategory=-1)
             }
             zfm::console::paint()<<base<<"│";
         };
+        auto paintHint=[&]{
+            if(cat!=3)return;
+            const auto& item=settingsMenu[cur];
+            zfm::console::descriptionBox(x,4+int(visible),boxW,hintHeight-2,
+                settingHelpTitle(),russian()?item.hintRu:item.hintEn);
+        };
         if(redrawSurface){
             // Restore the actual panel contents, then overlay only the popup bounds.
 
@@ -1271,7 +1310,9 @@ static int topMenu(Panel& left,Panel& right,int active,int requestedCategory=-1)
             auto rule=repeatGlyph("─",boxW-2);
             zfm::console::paint()<<ansiAt(2,x)<<base<<"┌"<<rule<<"┐";
             for(size_t i=menuTop;i<menuTop+visible;++i)paintMenuRow(i);
-            zfm::console::paint()<<ansiAt(3+int(visible),x)<<base<<"└"<<rule<<"┘\x1b[0m"<<std::flush;
+            zfm::console::paint()<<ansiAt(3+int(visible),x)<<base<<"└"<<rule<<"┘\x1b[0m";
+            paintHint();
+            zfm::console::paint()<<std::flush;
             redrawSurface=false;
         }
         const size_t oldCur=cur;
@@ -1280,6 +1321,7 @@ static int topMenu(Panel& left,Panel& right,int active,int requestedCategory=-1)
             if(cur<menuTop || cur>=menuTop+visible){redrawSurface=true;return;}
             paintMenuRow(oldCur);
             paintMenuRow(cur);
+            paintHint();
             zfm::console::paint()<<"\x1b[0m"<<std::flush;
         };
         int c=key();
@@ -1338,7 +1380,6 @@ static int topMenu(Panel& left,Panel& right,int active,int requestedCategory=-1)
                 else if(cur==7){for(auto& it:q.items)it.marked=false;}
                 else if(cur==9)checksumDialog(left,right,active,false);
                 else if(cur==10)checksumDialog(left,right,active,true,true);
-                else if(cur==14)jobMenu(left,right);
                 else if(cur>=11)archiveCommand(q,int(cur));
             }
             else if(cat==3){
@@ -1537,11 +1578,7 @@ int main(int argc, char** argv) try {
         drawDesktop(p[0],p[1],a,W,H);
         zfm::console::paint()<<std::flush;
         try {
-        if(!jobs.empty()){
-            auto count=jobs.size();finishJobs(p[0],p[1]);if(count!=jobs.size())continue;
-        }
-        int c=pendingAction?std::exchange(pendingAction,0):zfm::console::idleKey(jobs.empty()?3000:150);
-        if(c=='b' || c=='B'){jobMenu(p[0],p[1]);continue;}
+        int c=pendingAction?std::exchange(pendingAction,0):zfm::console::idleKey(3000);
         if(zfm::console::WheelEvent::isWheel(c)){
             const auto wheel=zfm::console::WheelEvent::decode(c);
             if(wheel.x<=W && wheel.y>=2 && wheel.y<=H-2){
@@ -1614,11 +1651,6 @@ int main(int argc, char** argv) try {
             menuFileAction(p[0],p[1],a,c==1000+65?4:5,leave);
         }
         else if(c==1000+67) {pendingAction=topMenu(p[0],p[1],a);} else if(c==1000+68) {
-            if(!jobs.empty()){
-                if(!confirmDialog(russian()?"Выход":"Exit",russian()?"Отменить фоновые задания и выйти?":"Cancel background jobs and exit?"))continue;
-                for(auto& job:jobs)job->cancel=true;
-                jobs.clear();
-            }
             restoreConsole();break;
         }
         } catch(const std::exception& e) {

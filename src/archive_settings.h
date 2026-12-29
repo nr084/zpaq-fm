@@ -85,19 +85,13 @@ static const ArchiveSetting archiveSettings[]={
     {-1,"RememberPassword","0","",""},
     {-1,"Color1","255","","",ArchiveSetting::rgb},
     {-1,"Color2","16711680","","",ArchiveSetting::rgb},
-    {3,"Background","0","Упаковка и извлечение в фоне","Pack and extract in background",ArchiveSetting::toggle,
-        "Продолжайте работать в панелях во время упаковки или распаковки. Нажмите B, чтобы посмотреть или отменить задания.",
-        "Keep using the panels while packing or extracting. Press B to view or cancel jobs."},
     {0,"MemoryWarning","1","Предупреждать о расходе памяти","Warn about high memory use",ArchiveSetting::toggle,
         "Спрашивает, продолжать ли упаковку, если по оценке потребуется от 1 ГиБ памяти. Уменьшите блок, чтобы снизить расход.",
         "Asks before packing if estimated memory use reaches 1 GiB. Smaller blocks can reduce memory use."},
-    {3,"BackgroundOpWarning","1","Подтверждать параллельный запуск","Confirm concurrent background jobs",ArchiveSetting::toggle,
-        "Если задание уже выполняется, программа спросит, запускать ли ещё одно. Одновременная запись в один архив всегда запрещена.",
-        "Asks before starting another job while one is running. Two jobs can never write to the same archive at once."},
     {-1,"DiscardPackAbort","1","",""},
     {0,"CompressionBlockStats","0","Статистика после упаковки","Show compression statistics",ArchiveSetting::toggle,
-        "Показывает объём записанных и повторно использованных данных. Для фоновых заданий показывает число записанных блоков.",
-        "Shows how much data was written and reused. For background jobs, shows the number of blocks written."}
+        "Показывает объём записанных и повторно использованных данных.",
+        "Shows how much data was written and reused."}
 };
 static bool validOption(const ArchiveSetting& item,const std::string& value){
     if(item.kind==ArchiveSetting::text)return !value.empty() && value.size()<=128 &&

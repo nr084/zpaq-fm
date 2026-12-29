@@ -10,8 +10,8 @@ for (const w of [40,91,160]) {
     };
     assert.notEqual(helpText(2),helpText(3),"mouse must change description");
     assert.notEqual(helpText(3),helpText(4),"arrow must change description");
-    const labels=w===160 ? ["ZPAQ · Packing","New ZPAQ archives","ZPAQ · History","ZPAQ · Extraction","ZPAQ · Background jobs"]
-                         : ["ZPAQ · Упаковка","Новые архивы ZPAQ","ZPAQ · История","ZPAQ · Распаковка","ZPAQ · Фоновые задания"];
+    const labels=w===160 ? ["ZPAQ · Packing","New ZPAQ archives","ZPAQ · History","ZPAQ · Extraction","Checksum algorithm"]
+                         : ["ZPAQ · Упаковка","Новые архивы ZPAQ","ZPAQ · История","ZPAQ · Распаковка","Алгоритм контрольных сумм"];
     for(const [k,id] of [2,7,9,11,13].entries()){
         const cells=frames.get(w+"-"+id).cells;
         const text=cells.map(c=>c[0]).join("");
@@ -23,7 +23,7 @@ for (const w of [40,91,160]) {
         let bottom=y;
         while(bottom<30 && text[bottom*w+x]!=="└")++bottom;
         assert(x<right && bottom<30 && text[bottom*w+right]==="┘");
-        const help=w===160?"Setting description":"Описание параметра";
+        const help=k===4?(w===160?"Algorithm description":"Описание алгоритма"):(w===160?"Setting description":"Описание параметра");
         ++bottom;
         assert(text.slice(bottom*w,(bottom+1)*w).includes(help),help);
         assert(text[bottom*w+x]==="┌" && text[bottom*w+right]==="┐");

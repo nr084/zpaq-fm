@@ -11,16 +11,16 @@ for (const w of [40,91,160]) {
     if(navigation){
         const index=screen(1).match(new RegExp(".{"+w+"}","gu"));
         const labels=index.map(l=>l.match(/│ ([0-9A-Z])  /)?.[1]).filter(Boolean);
-        assert.equal(labels.join(""),"1234567890B");
-        const jobs=en?"Background jobs":"Фоновые задания";
+        assert.equal(labels.join(""),"1234567890S");
+        const settings=en?"Settings":"Настройки";
         const keys=en?"Keys and navigation":"Клавиши и навигация";
-        assert(screen(2).includes(jobs));
+        assert(screen(2).includes(settings));
         assert(screen(4).includes("Alt+H"));
         assert(screen(5).includes("MISSING"));
         assert(screen(7).includes(en?"Test archives":"Проверка архива"));
         assert(screen(8).includes(en?"History and recovery":"История и восстановление"));
         assert(screen(10).includes(keys));
-        assert(screen(11).includes(jobs));
+        assert(screen(11).includes(settings));
         assert(screen(12).includes(keys));
         assert.deepEqual(cells(13),cells(0));
     }else{
@@ -28,6 +28,7 @@ for (const w of [40,91,160]) {
         assert(screen(4).includes("MISSING"));
         assert.deepEqual(cells(6),cells(0));
         assert(screen(8).includes("CRC32"));
+        assert(screen(8).includes(en?"Algorithm description":"Описание алгоритма"));
         assert(screen(9).includes("Checksums.sfv"));
         assert(screen(12).includes(en ? "Passed: 1" : "Успешно: 1"));
         assert(screen(12).includes(en ? "Type: CRC32" : "Тип: CRC32"));

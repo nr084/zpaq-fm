@@ -26,7 +26,7 @@ static void session(int width,const char *lang){
     char click[60];
     snprintf(click,sizeof(click),"\033[<0;%d;20M",width/2);
 #ifdef HELP_NAVIGATION
-    const char *seq[]={"","\033OP","b","\033","2","\033[C","\033","0","\033[D","\033","1","\033[D","\033[C","\033[21~","\033[21~"};
+    const char *seq[]={"","\033OP","s","\033","2","\033[C","\033","0","\033[D","\033","1","\033[D","\033[C","\033[21~","\033[21~"};
 #else
     const char *seq[]={"","\033OP","2","\033[6~","\033[C","\033","\033","\033[B","\033h","\033[H\r","\r","\033[H\033[B","\033v","\033","\033[21~"};
 #endif
