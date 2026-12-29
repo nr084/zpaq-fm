@@ -168,7 +168,7 @@ F4 на архиве извлекает его содержимое. Для от
 
 ZPAQ хранит время изменения в UTC с точностью до секунды. В другом часовом поясе местное время может выглядеть иначе. Включите «Восстанавливать даты каталогов» в параметрах ZPAQ, чтобы вернуть записанные даты вложенных и пустых папок. При извлечении по маске даты получают вновь созданные родительские папки. Время создания и последнего доступа из архива не восстанавливается. При обычном копировании сохраняются доли секунды в пределах точности файловой системы, в Windows также сохраняется время создания.
 
-При копировании и распаковке справа от имени показана скорость за последнюю секунду. Единицы меняются автоматически. При копировании учитываются переданные байты, при распаковке — обработанные блоки ZPAQ. Esc отменяет операцию. Уже скопированные файлы остаются на диске.
+При копировании и распаковке справа от имени показана скорость за последнюю секунду. Единицы меняются автоматически. При копировании учитываются переданные байты, при распаковке — обработанные блоки ZPAQ. В окне прогресса Enter, Esc, F10 или щелчок по кнопке «Отмена» открывают подтверждение. По умолчанию выбрано «Нет». Стрелки или Tab переключают ответ. Enter подтверждает выбор, Esc продолжает операцию. Уже скопированные файлы остаются на диске.
 
 После изменения размера терминала окно операции и обе панели перерисовываются автоматически. Раз в минуту экран обновляется полностью. FM проверяет размер каждого временного файла перед заменой. Для повторного чтения включите «Проверять файлы после записи (SHA1)» в разделе «Распаковка и поиск». Проверка добавляет один проход по распакованным данным и по умолчанию выключена. При несовпадении суммы файлы текущей операции не заменяются. Для сверки с исходными файлами используйте независимый список SHA1 и Alt+V.
 
@@ -183,7 +183,7 @@ Enter a destination and use Tab to reach the mask field. Leave it empty to inclu
 
 ZPAQ stores modification times in UTC to the second. Local times may look different in another time zone. Enable “Restore directory timestamps” in ZPAQ options to restore recorded times for nested and empty folders. Filtered extraction also restores newly created parent folders. Archives do not restore creation or last access times. Ordinary copies retain fractional seconds where supported and preserve creation times on Windows.
 
-Copy and extraction dialogs show the transfer rate over the last second beside the name. Units adjust automatically. Copying measures bytes transferred, extraction measures ZPAQ block processing. Esc cancels the operation. Completed copies remain on disk.
+Copy and extraction dialogs show the transfer rate over the last second beside the name. Units adjust automatically. Copying measures bytes transferred, extraction measures ZPAQ block processing. In the progress window, Enter, Esc, F10 or clicking Cancel asks for confirmation. No is selected by default. Use the arrow keys or Tab to change the answer. Enter confirms it and Esc resumes the operation. Completed copies remain on disk.
 
 The progress window and panels redraw on resize and refresh once a minute. FM checks each staged file size before replacement. Enable “Verify written files (SHA1)” under Extraction and search to read the output back. This optional extra pass is off by default. A mismatch stops the current batch before replacement. Use Alt+V with an independent SHA1 list to compare against the original files.
 
@@ -217,7 +217,7 @@ F9 → Command → Find text in archive
 Enter an exact UTF-8 string. The search is case-sensitive and lists files containing that string in the current state of an indexed archive.
 Enable it under Settings → ZPAQ stores modification times in UTC to the second. Local times may look different in another time zone. Enable “Restore directory timestamps” in ZPAQ options to restore recorded times for nested and empty folders. Filtered extraction also restores newly created parent folders. Archives do not restore creation or last access times. Ordinary copies retain fractional seconds where supported and preserve creation times on Windows.
 
-Copy and extraction dialogs show the transfer rate over the last second beside the name. Units adjust automatically. Copying measures bytes transferred, extraction measures ZPAQ block processing. Esc cancels the operation. Completed copies remain on disk.
+Copy and extraction dialogs show the transfer rate over the last second beside the name. Units adjust automatically. Copying measures bytes transferred, extraction measures ZPAQ block processing. In the progress window, Enter, Esc, F10 or clicking Cancel asks for confirmation. No is selected by default. Use the arrow keys or Tab to change the answer. Enter confirms it and Esc resumes the operation. Completed copies remain on disk.
 
 The progress window and panels redraw on resize and refresh once a minute. FM checks each staged file size before replacement. Enable “Verify written files (SHA1)” under Extraction and search to read the output back. This optional extra pass is off by default. A mismatch stops the current batch before replacement. Use Alt+V with an independent SHA1 list to compare against the original files.
 

@@ -36,6 +36,7 @@ namespace zfm::console {
 
 static std::uint64_t modalEpochValue=0;
 std::uint64_t modalEpoch(){return modalEpochValue;}
+static bool cancelled = false;
 static void beginModal(){++modalEpochValue;}
 
 #ifdef _WIN32
@@ -530,6 +531,8 @@ void viewer(const std::string& title, const std::string& text,
     }
 }
 
+static int selectTwo(const std::string&,const std::vector<std::string>&,
+                     const std::string&,int,bool,const std::string&);
 namespace {
 struct ProgressBox {
     int width, x, y;
@@ -547,6 +550,7 @@ struct ProgressView {
     std::pair<int,int> size{};
 };
 thread_local ProgressView currentView;
+thread_local CancelPrompt cancelPrompt=CancelPrompt::None;
 thread_local std::function<void(int,int)> desktop;
 static void drawProgress(const ProgressView&,const ProgressBox&);
 constexpr int speedWidth=12;
@@ -575,6 +579,9 @@ public:
         processed=std::min(done,total);
         expected=total;
     }
+    // The operation may ask a question while the animation thread owns the screen.
+    std::mutex display;
+    bool resetProgress=false, dismissed=false;
     Activity(){
         const int button=cancelWidth;
         try {
@@ -585,11 +592,20 @@ public:
                 auto box=ProgressBox::layout(view.size);
                 const bool ru=view.ru;
                 TransferRate rate;
+                std::uint64_t baseline=0;
                 std::unique_lock<std::mutex> guard(lock);
                 unsigned frame=0; int previous=-1;
                 while(!wake.wait_for(guard,std::chrono::milliseconds(125),[this]{return stopped;})){
                     const auto done=processed,total=expected;
                     guard.unlock();
+                    std::lock_guard<std::mutex> painting(display);
+                    if(dismissed)return;
+                    if(resetProgress){
+                        previous=-1;
+                        rate=TransferRate();
+                        baseline=done;
+                        resetProgress=false;
+                    }
                     const auto size=terminalSize();
                     if(size!=view.size || Clock::now()>=repaintAt){
                         view.size=size;
@@ -603,7 +619,7 @@ public:
                     std::string update="\x1b["+std::to_string(box.y+1)+";"+std::to_string(box.x+2)+"H\x1b[47;1;34m"+spinner[++frame%4];
                     const int value=total?(done==total?100:std::min(99,int(100.0*done/total))):-1;
                     if(total){
-                        const auto speed=speedText(rate.sample(done),ru);
+                        const auto speed=speedText(rate.sample(done-std::min(done,baseline)),ru);
                         const int spaces=std::max(0,speedWidth-int(textWidth(speed)));
                         update+="\x1b["+std::to_string(box.y+1)+";"+std::to_string(box.x+box.width-speedWidth-2)+"H\x1b[0;47;34m";
                         update+=std::string(spaces,' ')+speed;
@@ -654,7 +670,7 @@ public:
 };
 }
 
-static bool progressCancelled(bool immediate);
+static bool progressCancelled(Activity* activity);
 
 bool withActivity(const std::function<bool(const ProgressCallback&)>& operation,bool& cancelled){
 
@@ -662,19 +678,20 @@ bool withActivity(const std::function<bool(const ProgressCallback&)>& operation,
     cancelled=false;
     return operation([&](std::uint64_t done,std::uint64_t total){
         activity.report(done,total);
-        cancelled=progressCancelled(false);
+        cancelled=cancelled || progressCancelled(&activity);
         return cancelled;
     });
 }
 
 bool progress(const std::string& title, const std::string& detail,
-              size_t current, size_t total, const std::string& background, const std::string& cancelText,bool animated,bool ru) {
+              size_t current, size_t total, const std::string& background, const std::string& cancelText,bool animated,bool ru,CancelPrompt prompt) {
     beginModal();
+    cancelPrompt=prompt;
     currentView={title,detail,background,cancelText,current,total,animated,ru,terminalSize()};
     cancelWidth=int(textWidth(cancelText))+4;
     drawProgress(currentView,ProgressBox::layout(currentView.size));
     paint()<<std::flush;
-    return !progressCancelled(true);
+    return !progressCancelled(nullptr);
 }
 
 void setProgressDesktop(std::function<void(int,int)> redraw){desktop=std::move(redraw);}
@@ -707,44 +724,47 @@ static void drawProgress(const ProgressView& view,const ProgressBox& box){
 }
 }
 
-static bool progressCancelled(bool immediate){
+static bool progressCancelled(Activity* activity){
     using Clock=std::chrono::steady_clock;
-    static auto next=Clock::time_point{};
-    auto now=Clock::now();
-    if(!immediate && now<next)return false;
+    static thread_local auto next=Clock::time_point{};
+    const auto now=Clock::now();
+    if(activity && now<next)return false;
     next=now+std::chrono::milliseconds(40);
-    auto hit=[](int x,int y){
-        const auto box=ProgressBox::layout(terminalSize());
 
+    // Poll through the same decoder as other dialogs, including viewport-relative clicks.
+    const int c=readEvent(0);
+    bool requested=c==27 || c==keyF10 || (c==13 && cancelPrompt!=CancelPrompt::None);
+    if(c>=keyMouse && c<keyResize){
+        const auto box=ProgressBox::layout(terminalSize());
+        const int x=(c-keyMouse)&4095,y=(c-keyMouse)>>12;
         const int left=box.x+(box.width-cancelWidth)/2;
-        return y==box.y+4 && x>=left && x<left+cancelWidth;
-    };
-#ifdef _WIN32
-    if(inputChanged){
-        INPUT_RECORD event{};
-        DWORD count=0;
-        while(PeekConsoleInputW(inputHandle,&event,1,&count) && count){
-            if(!ReadConsoleInputW(inputHandle,&event,1,&count) || !count)break;
-            if(event.EventType==KEY_EVENT && event.Event.KeyEvent.bKeyDown){
-                const auto key=event.Event.KeyEvent.wVirtualKeyCode;
-                if(key==VK_ESCAPE || key==VK_F10)return true;
-            }
-            if(event.EventType==MOUSE_EVENT && event.Event.MouseEvent.dwEventFlags==0 &&
-               (event.Event.MouseEvent.dwButtonState & FROM_LEFT_1ST_BUTTON_PRESSED)){
-                auto pos=event.Event.MouseEvent.dwMousePosition;
-                if(hit(pos.X+1,pos.Y+1))return true;
-            }
-        }
-        return false;
+        requested=y==box.y+4 && x>=left && x<left+cancelWidth;
     }
-    if(!_kbhit())return false;
-    int c=readKey();
-#else
-    if(!terminalInput.buffered() && !ready(0))return false;
-    int c=terminalInput.next([](int ms){return readByte(ms<0?0:ms);});
-#endif
-    if(c==27 || c==keyF10)return true;
-    return c>=keyMouse && c<keyResize && hit((c-keyMouse)&4095,(c-keyMouse)>>12);
+    if(!requested || cancelPrompt==CancelPrompt::None)return requested;
+
+    std::unique_lock<std::mutex> surface;
+    if(activity)surface=std::unique_lock<std::mutex>(activity->display);
+    const bool ru=currentView.ru;
+    const auto question=cancelPrompt==CancelPrompt::Copy
+        ? (ru?"Прервать копирование?":"Stop copying?")
+        : (ru?"Прервать распаковку?":"Stop extraction?");
+    beginModal();
+    const int answer=selectTwo(question,{ru?"Да":"Yes",ru?"Нет":"No"},{},1,true,
+                               ru?"Отмена операции":"Cancel operation");
+    cancelled=false; // Esc dismisses only this question.
+    if(answer==0){
+        if(activity)activity->dismissed=true;
+        return true;
+    }
+
+    currentView.size=terminalSize();
+    screen().invalidate();
+    if(desktop)desktop(currentView.size.first,currentView.size.second);
+    drawProgress(currentView,ProgressBox::layout(currentView.size));
+    paint()<<std::flush;
+    if(activity)activity->resetProgress=true;
+    next=Clock::now()+std::chrono::milliseconds(40);
+    return false;
 }
 // Text events cannot overlap legacy function-key codes or mouse coordinates.
 
@@ -852,7 +872,6 @@ static int readEvent(int timeout) {
 }
 
 // The next event supersedes any previous dismissal, including nested dialogs.
-static bool cancelled = false;
 bool lastDialogCancelled() { return cancelled; }
 
 int readKey() {
@@ -1549,7 +1568,7 @@ static int selectTwo(const std::string& prompt, const std::vector<std::string>& 
 
             return c==13?current:-1;
         }
-        if(c==keyLeft||c==keyRight||c==keyUp||c==keyDown)current=1-current;
+        if(c==keyLeft||c==keyRight||c==keyUp||c==keyDown||c==9)current=1-current;
     }
 }
 

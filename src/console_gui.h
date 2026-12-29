@@ -95,10 +95,12 @@ void viewer(const std::string& title, const std::string& text,
             const std::string& background);
 // The progress renderer owns the display until withActivity joins its worker.
 void setProgressDesktop(std::function<void(int,int)> redraw);
+enum class CancelPrompt { None, Copy, Extract };
 // Draw a non-blocking modal progress surface. Callers update it between items.
 bool progress(const std::string& title, const std::string& detail,
               size_t current, size_t total, const std::string& background,
-              const std::string& cancelText,bool animated,bool ru=false);
+              const std::string& cancelText,bool animated,bool ru=false,
+              CancelPrompt prompt=CancelPrompt::None);
 // Keep the operation on the calling thread. Only the spinner writes to the
 // terminal until the operation returns or throws.
 using ProgressCallback=std::function<bool(std::uint64_t,std::uint64_t)>;

@@ -315,8 +315,9 @@ static bool builtinAdd(const fs::path& archive,const fs::path& source){
 #include "checksum_digest.h"
 static std::string checksumExt(const std::string& a){std::string x=a;for(char&c:x)c=(char)std::toupper((unsigned char)c);if(x=="CRC32")return ".sfv";for(char& c:x)c=c=='_'?'-':char(std::tolower(static_cast<unsigned char>(c)));return "."+x;}
 static bool showProgress(const std::string& title,const std::string& detail,
-                         size_t current,size_t total,const std::string& background,bool animated=false){
-    return zfm::console::progress(title,detail,current,total,background,russian()?"Отмена":"Cancel",animated,russian());
+                         size_t current,size_t total,const std::string& background,bool animated=false,
+                         zfm::console::CancelPrompt prompt=zfm::console::CancelPrompt::None){
+    return zfm::console::progress(title,detail,current,total,background,russian()?"Отмена":"Cancel",animated,russian(),prompt);
 }
 #include "checksum_manifest.h"
 static std::string capabilities(){return "embedded libzpaq 7.15\nclassic compression levels 0..5; modern levels 0..6\nlist, add/update, extract, test, history, restore, logical deletion, text search, AES-CTR, volume reading\nchecksums: CRC32, MD5, SHA1, SHA224, SHA256, SHA384, SHA512, SHA3-224/256/384/512, BLAKE3\nrecursive selection, separate manifests, UTF-8 names and Unix line endings\nexternal archiver processes: disabled\n";}
@@ -722,7 +723,7 @@ static void extractPanel(const Panel& q,Panel& other,bool copy){
         });
         const auto detail=selected.size()==1?selected.front():
             (count?std::string(russian()?"Файлов: ":"Files: ")+std::to_string(count):label);
-        if(!showProgress(title,detail,0,1,themePanel(),true))return;
+        if(!showProgress(title,detail,0,1,themePanel(),true,zfm::console::CancelPrompt::Extract))return;
         runExtraction([&](auto stop){
             return zfm::archive::extractSelected(q.archivePath,dest,selected,prefix,stop,!prefix.empty() || (copy && !names.empty()));
         },russian()?"Не удалось извлечь выбранные файлы":"Could not extract selected files");
@@ -746,7 +747,7 @@ static void unpackSelection(Panel& q, Panel& other){
     if(names.empty())return;
     size_t done=0; for(const auto& name:names){
         const auto detail=names.size()>1?std::to_string(done+1)+"/"+std::to_string(names.size())+"  "+name:name;
-        if(!showProgress(russian()?"Распаковка":"Extracting",detail,done,names.size(),themePanel(),true))return;
+        if(!showProgress(russian()?"Распаковка":"Extracting",detail,done,names.size(),themePanel(),true,zfm::console::CancelPrompt::Extract))return;
         fs::path archive=q.cwd/fs::u8path(name);
         if(!unlock(archive))return;
         ReleasePassword release{archive};
@@ -953,7 +954,7 @@ static bool transferItems(Panel& q,Panel& other,const std::vector<std::string>& 
     if(copies.empty())return true;
     const auto detail=copies.size()==1?pathText(copies.front().first.filename()):
         std::string(russian()?"Объектов: ":"Items: ")+std::to_string(copies.size());
-    if(!showProgress(title,detail,0,1,themePanel(),true))return false;
+    if(!showProgress(title,detail,0,1,themePanel(),true,zfm::console::CancelPrompt::Copy))return false;
     bool cancelled=false;
     try{
         return zfm::console::withActivity([&](const auto& stop){

@@ -51,7 +51,7 @@ Version 1.1 lets you save a large folder in one snapshot, keep using both panels
 
 ZPAQ stores modification times in UTC to the second. Local times may look different in another time zone. Enable “Restore directory timestamps” in ZPAQ options to restore recorded times for nested and empty folders. Filtered extraction also restores newly created parent folders. Archives do not restore creation or last access times. Ordinary copies retain fractional seconds where supported and preserve creation times on Windows.
 
-Copy and extraction dialogs show the transfer rate over the last second beside the name. Units adjust automatically. Copying measures bytes transferred, extraction measures ZPAQ block processing. Esc cancels the operation. Completed copies remain on disk.
+Copy and extraction dialogs show the transfer rate over the last second beside the name. Units adjust automatically. Copying measures bytes transferred, extraction measures ZPAQ block processing. In the progress window, Enter, Esc, F10 or clicking Cancel asks for confirmation. No is selected by default. Use the arrow keys or Tab to change the answer. Enter confirms it and Esc resumes the operation. Completed copies remain on disk.
 
 The progress window and panels redraw on resize and refresh once a minute. FM checks each staged file size before replacement. Enable “Verify written files (SHA1)” under Extraction and search to read the output back. This optional extra pass is off by default. A mismatch stops the current batch before replacement. Use Alt+V with an independent SHA1 list to compare against the original files.
 
