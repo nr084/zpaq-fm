@@ -1,0 +1,8 @@
+Z-PAQ File Manager (ZPAQ-fm) 1.0
+(c) 2026 nr084
+
+ZPAQ 7.15 by Matt Mahoney, public domain.
+libdivsufsort-lite attribution and terms are in vendor/zpaq/COPYING.
+zpaqfranz 66.1, Copyright (c) 2022-2025 Franco Corbelli.
+See vendor/zpaq/NOTICE.txt and vendor/zpaq/LICENSE for upstream notices.
+The bundled source is in vendor/zpaq. External archivers are for tests only.

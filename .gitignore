@@ -1,0 +1,13 @@
+.tools/
+dists/
+BUILD-METADATA.txt
+zfm
+zfm.ini
+*.o
+*.[mM][dD]
+!/README.md
+!/README.en.md
+docs/history/
+.agents/
+.codex/
+AGENTS.md

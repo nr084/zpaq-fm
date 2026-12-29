@@ -1,0 +1,18 @@
+*{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:30px}
+body{margin:0;color:#101c35;background:#f6f8fc;font:17px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+a{color:#075bd4;text-decoration:none}a:hover{text-decoration:underline}a:focus-visible{outline:3px solid #ee8b12;outline-offset:4px}
+nav,main,footer{width:min(1120px,91%);margin:auto}nav,footer,.actions{display:flex;align-items:center;gap:22px;flex-wrap:wrap}
+nav{padding:24px 0;font-size:16px}nav strong,footer span{margin-right:auto}nav img{width:34px;vertical-align:middle;margin-right:10px}
+header{display:grid;grid-template-columns:0.88fr 1.12fr;align-items:center;gap:4%;padding:72px 0 90px}
+h1,h2,h3{letter-spacing:-.042em;line-height:1.07;margin:0}h1{font-size:clamp(48px,5.3vw,74px)}h2{font-size:clamp(32px,4vw,48px);margin:0 0 24px}h3{font-size:25px}
+p{color:#455572;margin:18px 0 28px}.label{font-weight:700;font-size:14px;color:#075bd4;letter-spacing:.08em;text-transform:uppercase;margin-bottom:16px}
+.button{background:#075bd4;color:white;font-weight:600;padding:12px 23px;border-radius:32px}
+.shot{display:block;background:#162342;border-radius:16px;box-shadow:0 20px 46px #1639662b;padding:0 0 6px;overflow:hidden}
+.shot:before{content:"●  ●  ●";color:#8393af;display:block;padding:6px 15px;font-size:12px;letter-spacing:2px}.shot img{width:100%;display:block}
+section{margin-bottom:80px}.pair,.downloads{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px}
+article,.downloads a{background:white;border:1px solid #dfe6f2;border-radius:20px;padding:26px}
+article .shot{box-shadow:none;border-radius:10px}article p{min-height:5em}
+.downloads{gap:10px;margin-bottom:20px}.downloads a{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:18px 22px;border-radius:14px}
+.downloads a:hover{background:#e8f1ff;text-decoration:none}.downloads small{color:#455572;display:block}.downloads b{font-size:15px;white-space:nowrap}footer{border-top:1px solid #dfe6f2;padding:25px 0 40px;font-size:15px}
+@media(max-width:850px){header,.pair,.downloads{grid-template-columns:1fr}header{gap:34px;padding:32px 0 54px}section{margin-bottom:46px}article p{min-height:0}article{padding:18px}nav{gap:14px}footer{gap:14px}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
