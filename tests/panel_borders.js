@@ -14,7 +14,10 @@ for(const [key,{cells}] of read(process.argv[2],true)){
         check(left,1,'┌');check(right,1,'┐');
         check(left,27,'└');check(right,27,'┘');
         for(let x=left+1;x<right;x++){
-            check(x,27,'─');
+            const line=cells.slice(27*w+left,27*w+right+1).map(c=>c[0]).join('');
+            const start=line.indexOf('{'),end=line.indexOf('}');
+            assert(start>=2 && end===right-left-2,key+' '+line);
+            if(x-left<start || x-left>end)check(x,27,'─');
             // Path caption is " /work " at left+2.
             if(x===left+1||x>=left+9)check(x,1,'─');
         }

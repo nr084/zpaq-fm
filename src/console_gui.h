@@ -88,7 +88,7 @@ bool progress(const std::string& title, const std::string& detail,
 using ProgressCallback=std::function<bool(std::uint64_t,std::uint64_t)>;
 bool withActivity(const std::function<bool(const ProgressCallback&)>& operation,bool& cancelled);
 int readKey();
-int idleKey();
+int idleKey(int timeoutMs = 150);
 void testKeys();
 bool lastDialogCancelled();
 std::uint64_t modalEpoch();

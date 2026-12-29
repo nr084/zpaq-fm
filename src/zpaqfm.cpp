@@ -27,6 +27,7 @@
 #include "archive_engine.h"
 #include "file_mask.h"
 #include "theme.h"
+#include "panel_view.h"
 #include "staging.h"
 #include "copy_batch.h"
 #include "hash_portable.h"
@@ -207,7 +208,7 @@ static void saveSettings(){
     settings.try_emplace("ChecksumUnix","0");
     for(auto key:{"PanelBackground","PanelForeground","BarBackground","BarForeground",
                   "HighlightBackground","HighlightForeground","DirectoryForeground",
-                  "FileForeground","ArchiveForeground","ChecksumForeground","StatusForeground"})
+                  "FileForeground","ArchiveForeground","ChecksumForeground","StatusForeground","SpaceForeground"})
         settings.try_emplace(std::string("Color.")+key,"auto");
     const auto target=configPath();
     fs::create_directories(target.parent_path());
@@ -225,6 +226,7 @@ static bool russian() { return gSettings.lang=="ru" || gSettings.lang=="RU"; }
 
 struct Item { std::string name; bool dir{}; bool marked{}; uintmax_t size{}; long long modified{}; };
 struct Panel { fs::path cwd; bool archive{}; fs::path archivePath; std::string archivePrefix; std::vector<Item> items; size_t cursor{};
+    mutable zfm::PanelView view;
     std::string side,order;
     bool reverse=false;
 };
@@ -449,6 +451,7 @@ static void help(const Panel& left,const Panel& right,int active){
 }
 static int key(){return zfm::console::readKey();}
 static void scan(Panel& p, std::string_view reveal) {
+    p.view.invalidateSpace();
     p.items.clear(); p.cursor=0;
     if (p.archive) {
         p.items.push_back({"..",true,false,0});
@@ -493,9 +496,28 @@ static const char* panelBorderColor(){
     return rgb?"\x1b[38;2;255;255;255m":"\x1b[1;97m";
 }
 
+static std::string spaceCaption(const Panel& panel, int room){
+    const auto& disk=panel.view.space(panel.archive?panel.archivePath.parent_path():panel.cwd);
+    const bool ru=russian();
+    auto fits=[&](const std::string& value){return int(utf8Width(value))<=room;};
+    if(!disk.capacity || disk.capacity==uintmax_t(-1) || disk.available==uintmax_t(-1))
+        return ru?"{ Свободно: — }":"{ Free: — }";
+    const auto free=zfm::spaceAmount(disk.available,ru);
+    const auto total=zfm::spaceAmount(disk.capacity,ru);
+    const std::string prefix=ru?"{ Свободно: ":"{ Free: ";
+    auto caption=prefix+free+(ru?" из ":" of ")+total+" }";
+    if(fits(caption))return caption;
+    caption="{ "+zfm::spaceAmount(disk.available,ru,true)+"/"+zfm::spaceAmount(disk.capacity,ru,true)+" }";
+    if(fits(caption))return caption;
+    caption=prefix+free+" }";
+    if(fits(caption))return caption;
+    caption="{ "+free+" }";
+    return fits(caption)?caption:std::string{};
+}
+
 // Draw the complete outline after the contents. Neither panel selection nor
 // the last file's color can supply the attributes of any side of the frame.
-static void panelFrame(int x,int width,int height,const std::string& base,const std::string& title){
+static void panelFrame(const Panel& panel,int x,int width,int height,const std::string& base,const std::string& title){
     auto& out=zfm::console::paint();
     const auto frame="\x1b[0m"+base+panelBorderColor();
     const int right=x+width-1,bottom=height-1;
@@ -503,12 +525,15 @@ static void panelFrame(int x,int width,int height,const std::string& base,const 
     out<<ansiAt(2,x)<<frame<<"┌"<<rule<<"┐";
     for(int y=3;y<bottom;++y)
         out<<ansiAt(y,x)<<"│"<<ansiAt(y,right)<<"│";
-    out<<ansiAt(bottom,x)<<"└"<<rule<<"┘";
+    const auto caption=spaceCaption(panel,width-4);
+    const int left=width-3-int(utf8Width(caption));
+    const auto spaceStyle=panelStyle(colorSetting("SpaceForeground",palette().space));
+    out<<ansiAt(bottom,x)<<"└"<<repeatGlyph("─",left)<<spaceStyle<<caption<<frame<<"─┘";
     out<<ansiAt(2,x+2)<<"\x1b[0m"<<base<<utf8Trim(title,width-5,true)<<" "<<"\x1b[0m";
 }
 
 static size_t firstVisible(const Panel& p,int rows){
-    return rows>0 && p.cursor>=size_t(rows)?p.cursor-size_t(rows)+1:0;
+    return p.view.scroll(p.cursor,p.items.size(),size_t(std::max(rows,0)));
 }
 static void panel(const Panel& p, int x, int width, int height, bool active) {
     auto& out=zfm::console::paint();
@@ -517,7 +542,7 @@ static void panel(const Panel& p, int x, int width, int height, bool active) {
     bool brief=gSettings.plugin["PanelFormat"]=="brief";
     const auto& scheme=palette();
     const auto markedStyle=panelStyle(scheme.marked);
-    const auto directoryStyle=panelStyle(colorSetting("DirectoryForeground","bright-white"));
+    const auto directoryStyle=panelStyle(colorSetting("DirectoryForeground",scheme.directory));
     auto checksumStyle=panelStyle(colorSetting("ChecksumForeground",scheme.checksum));
     auto archiveStyle=panelStyle(colorSetting("ArchiveForeground",scheme.archive));
     if(gSettings.theme=="norton" && colorSetting("PanelBackground",scheme.panel)=="blue"
@@ -549,7 +574,7 @@ static void panel(const Panel& p, int x, int width, int height, bool active) {
         }
         else out<<std::string(inner,' ');
     }
-    panelFrame(x,width,height,base,std::string(p.archive?" ZPAQ ":" ")+pathText(p.cwd)+(p.archive && !p.archivePrefix.empty()?"/"+p.archivePrefix:""));
+    panelFrame(p,x,width,height,base,std::string(p.archive?" ZPAQ ":" ")+pathText(p.cwd)+(p.archive && !p.archivePrefix.empty()?"/"+p.archivePrefix:""));
 }
 static bool ensureDirectory(const fs::path& directory);
 struct ConflictResult { int action=3; fs::path target; };
@@ -1471,7 +1496,7 @@ int main(int argc, char** argv) try {
         if(!jobs.empty()){
             auto count=jobs.size();finishJobs(p[0],p[1]);if(count!=jobs.size())continue;
         }
-        int c=pendingAction?std::exchange(pendingAction,0):(jobs.empty()?key():zfm::console::idleKey());
+        int c=pendingAction?std::exchange(pendingAction,0):zfm::console::idleKey(jobs.empty()?3000:150);
         if(c=='b' || c=='B'){jobMenu(p[0],p[1]);continue;}
         if(c==27 || c>=zfm::console::keyResize)continue;
         if(c>='1' && c<='9')c=zfm::console::keyF1+c-'1';
@@ -1492,7 +1517,7 @@ int main(int argc, char** argv) try {
                 a=x<=PW?0:1;
                 auto& clicked=p[a];
                 if(y>=4 && y<H-2){
-                    const auto row=firstVisible(clicked,H-6)+size_t(y-4);
+                    const auto row=clicked.view.top+size_t(y-4);
                     if(row<clicked.items.size()){
                         clicked.cursor=row;
                         const auto& item=clicked.items[row];

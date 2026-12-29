@@ -28,7 +28,7 @@ int main(int argc,char** argv){
     p.items={{"..",true},{"Documents",true},{"Notes.txt",false,false,1270},{"photos.zpaq",false,false,163221},
              {"Checksums.sha1",false,false,112},{"data.csv",false,true,180},{"report.pdf",false,false,33211}};
     p.cursor=2;q.items=p.items;q.items[5].marked=false;
-    Panel scrolled=p;scrolled.cursor=55;
+    Panel scrolled=p;scrolled.items.resize(100);scrolled.cursor=55;
     check(firstVisible(scrolled,10)==46);
     for(const auto& scheme:zfm::palettes){
         gSettings.theme=scheme.id;

@@ -1,8 +1,8 @@
 // Compare absolute terminal state after each input, even for sparse writes.
 const fs=require('node:fs'),assert=require('node:assert/strict');
-function read(path,patches){
+function read(path,patches,sessions=3){
     const log=fs.readFileSync(path,'utf8');
-    assert.equal(log.match(/STATUS 0/g)?.length,3);
+    assert.equal(log.match(/STATUS 0/g)?.length,sessions);
     const frames=new Map();
     let cells,x,y,fg,bg,bold;
     for(const [,width,lang,id,raw] of log.matchAll(/@FRAME (\d+) (\w+) (\d+)\r?\n([\s\S]*?)@END/g)){
@@ -39,7 +39,7 @@ function read(path,patches){
         }
         frames.set(width+'-'+id,{cells:cells.slice(),bytes:Buffer.byteLength(raw)});
     }
-    assert.equal(frames.size,45);
+    assert.equal(frames.size,15*sessions);
     return frames;
 }
 module.exports=read;

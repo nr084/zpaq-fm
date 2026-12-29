@@ -847,9 +847,20 @@ int readKey() {
     return event;
 }
 
-int idleKey(){
-    auto event=readEvent(150);
-    return event?event:keyResize;
+int idleKey(int timeoutMs){
+    // Keep resize detection responsive even during a long wait for disk updates.
+    const auto size=terminalSize();
+    while(timeoutMs>0){
+        const int slice=std::min(timeoutMs,150);
+        const int event=readEvent(slice);
+        if(event){
+            cancelled=event==27;
+            return event;
+        }
+        if(terminalSize()!=size)break;
+        timeoutMs-=slice;
+    }
+    return keyResize;
 }
 
 // Explicit diagnostics only. Never log keystrokes to disk or dispatch actions.
