@@ -811,10 +811,24 @@ static int readEvent(int timeout) {
                 high=0;
                 if(ch && !(ch>=0xdc00&&ch<=0xdfff))return ch<128?ch:unicodeBase+ch;
             }
-            if (record.EventType == MOUSE_EVENT && record.Event.MouseEvent.dwEventFlags == 0 &&
-                (record.Event.MouseEvent.dwButtonState & FROM_LEFT_1ST_BUTTON_PRESSED)) {
-                return keyMouse + ((record.Event.MouseEvent.dwMousePosition.Y + 1) << 12) +
-                       record.Event.MouseEvent.dwMousePosition.X + 1;
+            if (record.EventType == MOUSE_EVENT) {
+                const auto& mouse=record.Event.MouseEvent;
+                const bool wheel=mouse.dwEventFlags==MOUSE_WHEELED;
+                if(!wheel && (mouse.dwEventFlags || !(mouse.dwButtonState & FROM_LEFT_1ST_BUTTON_PRESSED)))continue;
+                CONSOLE_SCREEN_BUFFER_INFO info{};
+                if(!GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE),&info))continue;
+                const int x=mouse.dwMousePosition.X-info.srWindow.Left+1;
+                const int y=mouse.dwMousePosition.Y-info.srWindow.Top+1;
+                if(x<1 || x>4095 || y<1 || y>4095)continue;
+                if(wheel){
+                    static int remainder=0;
+                    remainder+=static_cast<SHORT>(HIWORD(mouse.dwButtonState));
+                    const int steps=-remainder/WHEEL_DELTA;
+                    remainder%=WHEEL_DELTA;
+                    if(!steps)continue;
+                    return WheelEvent{x,y,steps}.encode();
+                }
+                if(y<=243)return keyMouse+(y<<12)+x;
             }
         }
     }
@@ -842,7 +856,8 @@ static bool cancelled = false;
 bool lastDialogCancelled() { return cancelled; }
 
 int readKey() {
-    const int event = readEvent();
+    int event;
+    do { event = readEvent(); } while(WheelEvent::isWheel(event));
     cancelled = event == 27;
     return event;
 }

@@ -18,7 +18,7 @@ F9   Открыть верхнее меню.
 F10  Выйти из программы.
 
 Tab меняет панель. Enter открывает каталог или архив. В архиве Backspace поднимает на уровень выше.
-Щелчок и стрелки перемещают курсор без прокрутки, пока он остаётся в видимой области. В правом нижнем углу каждой панели показано свободное место и ёмкость диска.
+Щелчок и стрелки перемещают курсор без прокрутки, пока он остаётся в видимой области. Колесо прокручивает панель под указателем на три строки за шаг, не переключая активную панель. В правом нижнем углу каждой панели показано свободное место и ёмкость диска.
 Alt+F1 и Alt+F2 выбирают путь слева и справа.
 Alt+H создаёт контрольные суммы, Alt+V проверяет их.
 A — о программе. B — фоновые задания.
@@ -37,7 +37,7 @@ Clicking a menu item highlights the selected command before its dialog opens.
 F10  Quit.
 
 Tab switches panels. Enter opens a folder or archive. Backspace goes up one level inside an archive.
-Clicks and arrow keys move the cursor without scrolling while it stays in view. Each panel shows free space and drive capacity in its lower right corner.
+Clicks and arrow keys move the cursor without scrolling while it stays in view. The wheel scrolls the panel under the pointer by three rows per notch without switching the active panel. Each panel shows free space and drive capacity in its lower right corner.
 Alt+F1 and Alt+F2 choose the left and right paths.
 Alt+H creates checksums. Alt+V verifies them.
 A opens About. B shows background jobs.

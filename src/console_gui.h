@@ -49,6 +49,22 @@ constexpr int keyAltV = 4007;
 constexpr int keyResize = 3000000;
 constexpr int keyMouse = 2000000;
 
+// Keep wheel reports separate from clicks, keyboard codes and Unicode.
+// Wheel events are routed only by the desktop, never through menu hit testing.
+struct WheelEvent {
+    int x, y, steps; // one-based viewport coordinates, positive toward the bottom
+    static constexpr int flag = 1 << 30;
+    static bool isWheel(int code) { return code >= flag; }
+    int encode() const {
+        if(x<1 || x>4095 || y<1 || y>4095 || !steps)return 0;
+        const int magnitude=steps>31 || steps< -31 ? 31 : (steps<0 ? -steps : steps);
+        return flag | ((steps<0 ? 32 : 0) | magnitude)<<24 | (y<<12) | x;
+    }
+    static WheelEvent decode(int code) {
+        return {code&4095,(code>>12)&4095,((code>>24)&31)*((code&(1<<29))?-1:1)};
+    }
+};
+
 std::pair<int, int> terminalSize();
 void initialize();
 void restore();

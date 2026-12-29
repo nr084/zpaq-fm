@@ -23,6 +23,13 @@ int main() {
         ++cases;
     };
     check("\033", {27});
+    check("\033[<64;4;8M\033[<65;77;15M", {WheelEvent{4,8,-1}.encode(),WheelEvent{77,15,1}.encode()},80,true);
+    check("\033[<64;1;2m\033[<65;0;1M\033[<66;4;8M\033[<65;5;4096M",{0,0,0,0});
+    for(int step : {-31,-2,-1,1,2,31}){
+        auto code=WheelEvent{4095,4095,step}.encode();
+        auto event=WheelEvent::decode(code);
+        assert(WheelEvent::isWheel(code) && event.x==4095 && event.y==4095 && event.steps==step);
+    }
     check("\033\033", {27,27});
     check("\033h\033V\033H\033v",{keyAltH,keyAltV,keyAltH,keyAltV},80,true);
     check("\033h",{27,'h'},80);

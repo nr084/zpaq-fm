@@ -30,7 +30,9 @@ class TerminalInput {
         const int n = values[0], mod = values[1];
         if (mouse) {
             const int x = values[1], y = values[2];
-            if (index != 2 || final != 'M' || n || x < 1 || x > 4095 || y < 1 || y > 243)
+            if (index != 2 || final != 'M') return 0;
+            if (n == 64 || n == 65) return WheelEvent{x,y,n==64?-1:1}.encode();
+            if (n || x < 1 || x > 4095 || y < 1 || y > 243)
                 return 0;
             return keyMouse + (y << 12) + x;
         }

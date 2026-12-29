@@ -1498,6 +1498,14 @@ int main(int argc, char** argv) try {
         }
         int c=pendingAction?std::exchange(pendingAction,0):zfm::console::idleKey(jobs.empty()?3000:150);
         if(c=='b' || c=='B'){jobMenu(p[0],p[1]);continue;}
+        if(zfm::console::WheelEvent::isWheel(c)){
+            const auto wheel=zfm::console::WheelEvent::decode(c);
+            if(wheel.x<=W && wheel.y>=2 && wheel.y<=H-2){
+                auto& hovered=p[wheel.x<=PW?0:1];
+                hovered.view.wheel(hovered.cursor,hovered.items.size(),size_t(H-6),wheel.steps);
+            }
+            continue;
+        }
         if(c==27 || c>=zfm::console::keyResize)continue;
         if(c>='1' && c<='9')c=zfm::console::keyF1+c-'1';
         else if(c=='0')c=zfm::console::keyF10;

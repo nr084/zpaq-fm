@@ -19,6 +19,17 @@ struct PanelView {
         return top;
     }
 
+    // Scroll the list, retaining the current file until it leaves the viewport.
+    void wheel(size_t& cursor, size_t count, size_t rows, int steps) {
+        if (!rows || !count || !steps) return;
+        const auto limit = count > rows ? count - rows : 0;
+        top = std::min(top, limit);
+        const size_t distance = 3 * size_t(steps < 0 ? -int64_t(steps) : steps);
+        if (steps < 0) top -= std::min(distance, top);
+        else top += std::min(distance, limit - top);
+        cursor = std::clamp(cursor, top, top + std::min(count, rows) - 1);
+    }
+
     using Clock = std::chrono::steady_clock;
     Clock::time_point expires{};
     std::filesystem::space_info disk{};

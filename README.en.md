@@ -111,7 +111,7 @@ Use --rollback to extract a snapshot into a directory while leaving the archive 
 
 ## Settings and limits
 
-Clicks and arrow keys move the cursor without scrolling while it stays in view. Each panel shows free space and drive capacity in its lower right corner. Inside an archive the figures refer to its drive. Units scale independently in steps of 1024. Narrow panels show free/total or just free space. A dash means the information is unavailable. Color.SpaceForeground in zfm.ini follows the theme when set to auto.
+Clicks and arrow keys move the cursor without scrolling while it stays in view. The wheel scrolls the panel under the pointer by three rows per notch without switching the active panel. Each panel shows free space and drive capacity in its lower right corner. Inside an archive the figures refer to its drive. Units scale independently in steps of 1024. Narrow panels show free/total or just free space. A dash means the information is unavailable. Color.SpaceForeground in zfm.ini follows the theme when set to auto.
 
 Windows stores zfm.ini next to the executable. Linux uses the program directory if writable. Otherwise Linux and macOS use $XDG_CONFIG_HOME/zpaq-fm/zfm.ini or ~/.config/zpaq-fm/zfm.ini. Set ZPAQ_THEME to norton, green, amber or mono to change the theme.
 
