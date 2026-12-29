@@ -17,6 +17,7 @@
 #include <stdexcept>
 #include <cctype>
 #include <map>
+#include <string_view>
 #include <set>
 #include <array>
 #include <memory>
@@ -748,6 +749,30 @@ static void unpackSelection(Panel& q, Panel& other){
     if(!other.archive)scan(other);
 }
 
+// Use the original display order, even after deleting a non-contiguous selection.
+static void refreshAfterDelete(Panel& panel){
+    const auto cursor=panel.cursor;
+    const auto previous=std::move(panel.items);
+    scan(panel);
+    std::map<std::string_view,size_t> positions;
+    for(size_t i=0;i<panel.items.size();++i)
+        positions.emplace(panel.items[i].name,i);
+
+    size_t before=0;
+    bool found=false;
+    for(size_t i=0;i<previous.size();++i){
+        auto it=positions.find(previous[i].name);
+        if(it==positions.end())continue;
+        panel.items[it->second].marked=previous[i].marked;
+        if(i<cursor)before=it->second;
+        else if(!found){
+            panel.cursor=it->second;
+            found=true;
+        }
+    }
+    if(!found)panel.cursor=before;
+}
+
 static void refreshLocalPanel(Panel& p){
     // Preserve marks and cursor by name across resorting and insertion.
     if(p.archive) return;
@@ -957,12 +982,17 @@ static void menuFileAction(Panel& left,Panel& right,int active,size_t item,bool&
             auto entries=zfm::archive::selectNames(q.archivePath,q.archivePrefix,names);
             if(!entries.empty() && confirmDialog(russian()?"Удаление":"Delete",russian()?"Пометить удалёнными в новом снимке?":"Mark deleted in a new snapshot?")){
                 if(!zfm::archive::removeEntries(q.archivePath,entries))throw std::runtime_error("ZPAQ update failed");
-                scan(q);if(o.archive && o.archivePath==q.archivePath)scan(o);
+                refreshAfterDelete(q);
+                if(o.archive && o.archivePath==q.archivePath)refreshAfterDelete(o);
             }
             return;
         }
         std::string prompt=(russian()?"Удалить элементов: ":"Delete items: ")+std::to_string(names.size()); if(gSettings.plugin["ConfirmDelete"]!="0" && !confirmDialog(russian()?"Удаление":"Delete",prompt))return;
-        for(const auto& n:names){std::error_code ec;fs::remove_all(q.cwd/fs::u8path(n),ec);if(ec){errorMsg(russian()?"Ошибка удаления":"Delete error",ec.message());break;}} refreshLocalPanel(q);refreshLocalPanel(o); return;
+        for(const auto& n:names){std::error_code ec;fs::remove_all(q.cwd/fs::u8path(n),ec);if(ec){errorMsg(russian()?"Ошибка удаления":"Delete error",ec.message());break;}}
+        refreshAfterDelete(q);
+        if(!o.archive && o.cwd==q.cwd)refreshAfterDelete(o);
+        else refreshLocalPanel(o);
+        return;
     }
     if(item==7){unpackSelection(q,o);return;}
     if(item==9){leave=true;return;}
@@ -1156,7 +1186,14 @@ static int topMenu(Panel& left,Panel& right,int active,int requestedCategory=-1)
             zfm::console::paint()<<ansiAt(3+int(visible),x)<<base<<"└"<<rule<<"┘\x1b[0m"<<std::flush;
             redrawSurface=false;
         }
-        size_t oldCur=cur;
+        const size_t oldCur=cur;
+        auto updateSelection=[&]{
+            if(cur==oldCur)return;
+            if(cur<menuTop || cur>=menuTop+visible){redrawSurface=true;return;}
+            paintMenuRow(oldCur);
+            paintMenuRow(cur);
+            zfm::console::paint()<<"\x1b[0m"<<std::flush;
+        };
         int c=key();
         if(c==27||c==1000+67)return 0;
         if(c>=zfm::console::keyF1&&c<=zfm::console::keyF10)return c;
@@ -1172,7 +1209,10 @@ static int topMenu(Panel& left,Panel& right,int active,int requestedCategory=-1)
             if(mx<=x||mx>=x+boxW-1||my<3||my>=3+int(visible))continue;
             size_t hit=menuTop+size_t(my-3);
             if(isSeparator(hit))continue;
-            cur=hit;c=13;
+            cur=hit;
+            // A modal command opens before the next menu iteration.
+            updateSelection();
+            c=13;
         }
         if(c==zfm::console::keyHome||c==zfm::console::keyPageUp)cur=0;
         else if(c==zfm::console::keyEnd||c==zfm::console::keyPageDown)cur=items.size()-1;
@@ -1221,8 +1261,7 @@ static int topMenu(Panel& left,Panel& right,int active,int requestedCategory=-1)
             redrawSurface=true;
             continue;
         }
-        if(cur<menuTop || cur>=menuTop+visible){redrawSurface=true;continue;}
-        if(cur!=oldCur){paintMenuRow(oldCur);paintMenuRow(cur);zfm::console::paint()<<"\x1b[0m"<<std::flush;}
+        updateSelection();
     }
 }
 

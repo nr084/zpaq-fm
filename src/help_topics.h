@@ -12,7 +12,9 @@ F5   Копировать или извлечь выбранное.
 F6   Переместить на диске.
 F7   Создать каталог.
 F8   Удалить выбранное.
+После удаления по F8 курсор переходит на следующую оставшуюся строку или на предыдущую в конце списка.
 F9   Открыть верхнее меню.
+При щелчке мышью меню подсвечивает выбранную команду до открытия диалога.
 F10  Выйти из программы.
 
 Tab меняет панель. Enter открывает каталог или архив. В архиве Backspace поднимает на уровень выше.
@@ -28,7 +30,9 @@ F5   Copy or extract the selection.
 F6   Move on disk.
 F7   Create a directory.
 F8   Delete the selection.
+After F8 deletes the current item, the cursor moves to the next remaining row or to the previous one at the end of the list.
 F9   Open the top menu.
+Clicking a menu item highlights the selected command before its dialog opens.
 F10  Quit.
 
 Tab switches panels. Enter opens a folder or archive. Backspace goes up one level inside an archive.

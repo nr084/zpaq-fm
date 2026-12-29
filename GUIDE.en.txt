@@ -27,6 +27,7 @@ During extraction the lower left shows the data processed and the right shows th
 Key   Action
 F1 / F3   Help / view
 F6 / F7 / F8   Move / create directory / delete
+Clicking a menu item highlights the selected command before its dialog opens. After F8 deletes the current item, the cursor moves to the next remaining row or to the previous one at the end of the list.
 F9 / F10   Menu / quit
 Tab / Esc   Switch panel or field / cancel
 
