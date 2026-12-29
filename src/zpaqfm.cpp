@@ -22,10 +22,12 @@
 #include <memory>
 #include "../vendor/zpaq/libzpaq.h"
 #include "console_gui.h"
+#include "help_topics.h"
 #include "archive_engine.h"
 #include "file_mask.h"
 #include "theme.h"
 #include "staging.h"
+#include "copy_batch.h"
 #include "hash_portable.h"
 #ifdef _WIN32
 #  ifndef NOMINMAX
@@ -35,6 +37,7 @@
 #ifdef _WIN32
 #  include <conio.h>
 #  include <windows.h>
+#  include <shellapi.h>
 #  include <bcrypt.h>
 #else
 #  include <termios.h>
@@ -47,11 +50,14 @@ namespace fs = std::filesystem;
 namespace libzpaq { void error(const char* msg) { throw std::runtime_error(msg ? msg : "ZPAQ error"); } }
 static constexpr const char* PRODUCT="Z-PAQ File Manager";
 static constexpr const char* SHORT_NAME="ZPAQ-fm";
-static const char* VERSION = "1.0";
+static const char* VERSION = "1.1";
 static const char* CLASSIC = "7.15";
 static const char* FRANZ = "66.1";
 struct Settings { std::string lang="ru"; std::string theme="norton"; std::string engine="classic"; std::map<std::string,std::string> plugin; };
 static Settings gSettings;
+#include "archive_settings.h"
+#include <future>
+#include <atomic>
 
 static const zfm::Palette& palette(){return zfm::palettes[zfm::paletteIndex(gSettings.theme)];}
 static void migrateFileColor(){
@@ -91,7 +97,7 @@ static std::string pathText(const fs::path& p){
     };
     return suffix(".zpaq") || suffix(".zpaqfranz");
 }
-static bool isChecksumName(const std::string& value){std::string lower=value;for(char& c:lower)c=(char)std::tolower((unsigned char)c);static const char* ext[]={".sfv",".md5",".sha",".sha1",".sha224",".sha256",".sha384",".sha512",".sha3-224",".sha3-256",".sha3-384",".sha3-512",".blake3"};for(auto e:ext){size_t n=std::strlen(e);if(lower.size()>n&&lower.compare(lower.size()-n,n,e)==0)return true;}return false;}
+static bool isChecksumName(const std::string& value){std::string lower=value;for(char& c:lower)c=(char)std::tolower((unsigned char)c);static const char* ext[]={".sfv",".crc",".crc32",".md5",".sha",".sha1",".sha224",".sha256",".sha384",".sha512",".sha3-224",".sha3-256",".sha3-384",".sha3-512",".blake3"};for(auto e:ext){size_t n=std::strlen(e);if(lower.size()>n&&lower.compare(lower.size()-n,n,e)==0)return true;}return false;}
 static bool maskMatch(const std::string& value,const std::string& mask){
     return zfm::FileMask::match(value,mask);
 }
@@ -112,7 +118,32 @@ static fs::path configPath() {
     return fs::current_path()/"zfm.ini";
 }
 static void readIni(const fs::path& path,bool plugin){
-    std::ifstream input(path);
+    std::ifstream file(path,std::ios::binary);
+    if(!file || fs::file_size(path)>1024*1024)return;
+    std::string bytes((std::istreambuf_iterator<char>(file)),{});
+    if(bytes.compare(0,2,"\xff\xfe")==0){
+        std::string converted;
+        for(size_t i=2;i+1<bytes.size();i+=2){
+            auto unit=[&](size_t p){return (unsigned char)bytes[p]+256u*(unsigned char)bytes[p+1];};
+            unsigned c=unit(i);
+            if(c>=0xd800 && c<=0xdbff){
+                if(i+3>=bytes.size())return;
+                i+=2;unsigned low=unit(i);
+                if(low<0xdc00 || low>0xdfff)return;
+                c=65536+((c-0xd800)<<10)+(low-0xdc00);
+            }else if(c>=0xdc00 && c<=0xdfff)return;
+            if(c<128)converted+=char(c);
+            else{
+                if(c>=65536){converted+=char(240|(c>>18));converted+=char(128|((c>>12)&63));}
+                else if(c>=2048)converted+=char(224|(c>>12));
+                if(c>=2048)converted+=char(128|((c>>6)&63));
+                else converted+=char(192|(c>>6));
+                converted+=char(128|(c&63));
+            }
+        }
+        bytes.swap(converted);
+    }
+    std::istringstream input(bytes);
     std::string line;
     bool enabled=!plugin;
     while(std::getline(input,line)){
@@ -123,13 +154,16 @@ static void readIni(const fs::path& path,bool plugin){
         const auto sep=line.find('=');
         if(!enabled || sep==std::string::npos || !sep)continue;
         const auto key=line.substr(0,sep),value=line.substr(sep+1);
+        if(key=="SetEncoding")continue;
         if(!plugin && key=="language")gSettings.lang=value;
         else if(!plugin && key=="theme")gSettings.theme=value;
         else if(!plugin && key=="engine")gSettings.engine=value;
         else if(key=="Language"){
-            if(value=="ru" || value=="RU" || value=="rus")gSettings.lang="ru";
-            else if(value=="en" || value=="eng")gSettings.lang="en";
+            if(value=="ru" || value=="RU" || value=="rus" || value=="Russian")gSettings.lang="ru";
+            else if(value=="en" || value=="eng" || value=="English")gSettings.lang="en";
         }else if(key=="Engine")gSettings.engine=value;
+        else if(key=="FranzEncoder")gSettings.engine=value=="1"?"franz":"classic";
+        else if(importOption(key,value))continue;
         else if(key=="Color1" && value=="green")gSettings.theme="green";
         else if(!plugin || key=="CompressionLevel" || key=="ChecksumAlgorithm")
             gSettings.plugin[key]=value;
@@ -151,8 +185,7 @@ static int checksumIndex(){
 static void loadSettings(){
     const auto profile=configPath();
     // Import compatible WCX defaults only. Never copy arbitrary plugin keys.
-    for(const auto& dir:{profile.parent_path(),profile.parent_path().parent_path(),fs::current_path()})
-        readIni(dir/"zpaq.ini",true);
+    readIni(profile.parent_path()/"zpaq.ini",true);
     readIni(profile,false);
     gSettings.plugin["ChecksumAlgorithm"]=checksumAlgorithms[checksumIndex()];
     migrateFileColor();
@@ -160,8 +193,10 @@ static void loadSettings(){
     if(const char* v=std::getenv("ZPAQ_THEME"))gSettings.theme=v;
     if(gSettings.engine!="franz")gSettings.engine="classic";
     gSettings.theme=palette().id;
+    applyOptions();
 }
 static void saveSettings(){
+    currentOptions();
     auto& settings=gSettings.plugin;
     settings["ChecksumAlgorithm"]=checksumAlgorithms[checksumIndex()];
     settings.try_emplace("CompressionLevel","3");
@@ -227,175 +262,61 @@ static bool builtinExtract(const fs::path& archive,const fs::path& dest){return 
 static bool builtinExtractVersion(const fs::path& archive,const fs::path& dest,int wanted){return zfm::archive::extractVersion(archive,dest,wanted);}
 static bool builtinHistory(const fs::path& archive,std::string& text){return zfm::archive::history(archive,text);}
 static int configuredLevel(){auto i=gSettings.plugin.find("CompressionLevel");int v=i==gSettings.plugin.end()?3:std::atoi(i->second.c_str());int max=gSettings.engine=="franz"?6:5;return std::max(0,std::min(max,v));}
-static bool builtinAdd(const fs::path& archive,const fs::path& source){
-    zfm::archive::setEngine(gSettings.engine);
-    if(fs::is_regular_file(source)) return zfm::archive::add(archive,source,configuredLevel());
-    if(!fs::is_directory(source)) return false;
-    bool any=false;
-    std::error_code ec;
-    for(auto it=fs::recursive_directory_iterator(source,fs::directory_options::skip_permission_denied,ec);it!=fs::recursive_directory_iterator();it.increment(ec)){
-        if(ec){ec.clear();continue;}
-        if(!it->is_regular_file(ec)) continue;
-        auto rel=fs::relative(it->path(),source.parent_path(),ec);
-        if(ec) rel=it->path().filename();
-        auto relText=rel.u8string();
-        if(!zfm::archive::add(archive,it->path(),configuredLevel(),std::string(relText.begin(),relText.end()))) return false;
-        any=true;
-    }
-    return any;
-}
-static bool builtinAddAs(const fs::path& archive,const fs::path& source,const std::string& name){zfm::archive::setEngine(gSettings.engine);return zfm::archive::add(archive,source,configuredLevel(),name);}
-static std::string hashFile(const fs::path& p,bool sha256){std::ifstream f(p,std::ios::binary);if(!f)return {};f.exceptions(std::ios::badbit);char b[65536];libzpaq::SHA1 h1;libzpaq::SHA256 h2;while(f){f.read(b,sizeof b);std::streamsize n=f.gcount();if(n>0){if(sha256){for(std::streamsize i=0;i<n;++i)h2.put((unsigned char)b[i]);}else h1.write(b,n);}}const char* r=sha256?h2.result():h1.result();int count=sha256?32:20;static const char* hex="0123456789abcdef";std::string out;for(int i=0;i<count;++i){unsigned char c=(unsigned char)r[i];out+=hex[c>>4];out+=hex[c&15];}return out;}
-static uint32_t crc32File(const fs::path& p){std::ifstream f(p,std::ios::binary);if(!f)throw std::runtime_error("Cannot read input file");f.exceptions(std::ios::badbit);uint32_t table[256];for(uint32_t i=0;i<256;++i){uint32_t c=i;for(int j=0;j<8;++j)c=(c&1)?0xEDB88320u^(c>>1):c>>1;table[i]=c;}uint32_t c=0xFFFFFFFFu;char b[65536];while(f){f.read(b,sizeof b);for(std::streamsize i=0;i<f.gcount();++i)c=table[(c^(unsigned char)b[i])&255]^(c>>8);}return c^0xFFFFFFFFu;}
-struct Sha224Ctx{uint32_t h[8]={0xc1059ed8,0x367cd507,0x3070dd17,0xf70e5939,0xffc00b31,0x68581511,0x64f98fa7,0xbefa4fa4};uint64_t bits=0;std::vector<unsigned char>b;static uint32_t R(uint32_t x,int n){return(x>>n)|(x<<(32-n));}void block(const unsigned char*p){static const uint32_t k[64]={0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2};uint32_t w[64];for(int i=0;i<16;++i)w[i]=(uint32_t(p[i*4])<<24)|(uint32_t(p[i*4+1])<<16)|(uint32_t(p[i*4+2])<<8)|p[i*4+3];for(int i=16;i<64;++i){uint32_t s0=R(w[i-15],7)^R(w[i-15],18)^(w[i-15]>>3),s1=R(w[i-2],17)^R(w[i-2],19)^(w[i-2]>>10);w[i]=w[i-16]+s0+w[i-7]+s1;}uint32_t a=h[0],c=h[2],d=h[3],e=h[4],f=h[5],g=h[6],hh=h[7],bb=h[1];for(int i=0;i<64;++i){uint32_t S1=R(e,6)^R(e,11)^R(e,25),ch=(e&f)^(~e&g),t1=hh+S1+ch+k[i]+w[i],S0=R(a,2)^R(a,13)^R(a,22),maj=(a&bb)^(a&c)^(bb&c),t2=S0+maj;hh=g;g=f;f=e;e=d+t1;d=c;c=bb;bb=a;a=t1+t2;}h[0]+=a;h[1]+=bb;h[2]+=c;h[3]+=d;h[4]+=e;h[5]+=f;h[6]+=g;h[7]+=hh;}void update(const unsigned char*p,size_t n){bits+=n*8;while(n){size_t take=std::min(n,64-b.size());b.insert(b.end(),p,p+take);p+=take;n-=take;if(b.size()==64){block(b.data());b.clear();}}}std::string finish(){b.push_back(0x80);while(b.size()!=56){if(b.size()==64){block(b.data());b.clear();}b.push_back(0);}for(int i=7;i>=0;--i)b.push_back((unsigned char)(bits>>(i*8)));block(b.data());static const char*x="0123456789abcdef";std::string o;for(int i=0;i<7;++i)for(int j=3;j>=0;--j){unsigned char c=(h[i]>>(j*8));o+=x[c>>4];o+=x[c&15];}return o;}};
-struct Sha3_224Ctx{uint64_t a[25]{};size_t pos=0;static uint64_t R(uint64_t x,int n){return(x<<n)|(x>>(64-n));}void perm(){static const uint64_t rc[24]={1,0x8082,0x800000000000808aULL,0x8000000080008000ULL,0x808b,0x80000001ULL,0x8000000080008081ULL,0x8000000000008009ULL,0x8a,0x88,0x80008009ULL,0x8000000aULL,0x8000808bULL,0x800000000000008bULL,0x8000000000008089ULL,0x8000000000008003ULL,0x8000000000008002ULL,0x8000000000000080ULL,0x800a,0x800000008000000aULL,0x8000000080008081ULL,0x8000000000008080ULL,0x80000001ULL,0x8000000080008008ULL};static const int rot[25]={0,1,62,28,27,36,44,6,55,20,3,10,43,25,39,41,45,15,21,8,18,2,61,56,14};for(int r=0;r<24;++r){uint64_t c[5],d[5],b[25];for(int x=0;x<5;++x)c[x]=a[x]^a[x+5]^a[x+10]^a[x+15]^a[x+20];for(int x=0;x<5;++x)d[x]=c[(x+4)%5]^R(c[(x+1)%5],1);for(int y=0;y<5;++y)for(int x=0;x<5;++x)a[x+5*y]^=d[x];for(int y=0;y<5;++y)for(int x=0;x<5;++x)b[y+5*((2*x+3*y)%5)]=R(a[x+5*y],rot[x+5*y]);for(int y=0;y<5;++y)for(int x=0;x<5;++x)a[x+5*y]=b[x+5*y]^((~b[(x+1)%5+5*y])&b[(x+2)%5+5*y]);a[0]^=rc[r];}}void update(const unsigned char*p,size_t n){const size_t rate=144;while(n){size_t take=std::min(n,rate-pos);for(size_t i=0;i<take;++i)a[(pos+i)/8]^=uint64_t(p[i])<<((pos+i)%8*8);pos+=take;p+=take;n-=take;if(pos==rate){perm();pos=0;}}}std::string finish(){const size_t rate=144;a[pos/8]^=uint64_t(0x06)<<((pos%8)*8);a[(rate-1)/8]^=uint64_t(0x80)<<(((rate-1)%8)*8);perm();static const char*x="0123456789abcdef";std::string o;for(int i=0;i<28;++i){unsigned char c=(unsigned char)(a[i/8]>>((i%8)*8));o+=x[c>>4];o+=x[c&15];}return o;}};
-static inline uint32_t b3rotr(uint32_t x,int n){return(x>>n)|(x<<(32-n));}
-static void b3g(uint32_t*v,int a,int b,int c,int d,uint32_t x,uint32_t y){v[a]=v[a]+v[b]+x;v[d]=b3rotr(v[d]^v[a],16);v[c]+=v[d];v[b]=b3rotr(v[b]^v[c],12);v[a]=v[a]+v[b]+y;v[d]=b3rotr(v[d]^v[a],8);v[c]+=v[d];v[b]=b3rotr(v[b]^v[c],7);}
-static std::array<uint32_t,16> b3compress(const std::array<uint32_t,8>&cv,const std::array<uint32_t,16>&m,uint64_t counter,uint32_t len,uint32_t flags){static const uint32_t iv[8]={0x6A09E667,0xBB67AE85,0x3C6EF372,0xA54FF53A,0x510E527F,0x9B05688C,0x1F83D9AB,0x5BE0CD19};static const int p[7][16]={{0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15},{2,6,3,10,7,0,4,13,1,11,12,5,9,14,15,8},{3,4,10,12,13,2,7,14,6,5,9,0,11,15,8,1},{10,7,12,9,14,3,13,15,4,0,11,2,5,8,1,6},{12,13,9,11,15,10,14,8,7,2,5,3,0,1,6,4},{9,14,11,5,8,12,15,1,13,3,0,10,2,6,4,7},{11,15,5,0,1,9,8,6,14,10,2,12,3,4,7,13}};std::array<uint32_t,16>v;for(int i=0;i<8;++i)v[i]=cv[i];for(int i=0;i<4;++i)v[i+8]=iv[i];v[12]=(uint32_t)counter;v[13]=(uint32_t)(counter>>32);v[14]=len;v[15]=flags;for(int r=0;r<7;++r){auto&s=p[r];b3g(v.data(),0,4,8,12,m[s[0]],m[s[1]]);b3g(v.data(),1,5,9,13,m[s[2]],m[s[3]]);b3g(v.data(),2,6,10,14,m[s[4]],m[s[5]]);b3g(v.data(),3,7,11,15,m[s[6]],m[s[7]]);b3g(v.data(),0,5,10,15,m[s[8]],m[s[9]]);b3g(v.data(),1,6,11,12,m[s[10]],m[s[11]]);b3g(v.data(),2,7,8,13,m[s[12]],m[s[13]]);b3g(v.data(),3,4,9,14,m[s[14]],m[s[15]]);}for(int i=0;i<8;++i){v[i]^=v[i+8];v[i+8]^=cv[i];}return v;}
-struct B3Output{std::array<uint32_t,8> cv;std::array<uint32_t,16> block;uint64_t counter;uint32_t len,flags;};
-static std::array<uint32_t,8> b3chunk(const std::vector<unsigned char>&d,size_t off,size_t n,uint64_t no,B3Output*last){std::array<uint32_t,8>cv={0x6A09E667,0xBB67AE85,0x3C6EF372,0xA54FF53A,0x510E527F,0x9B05688C,0x1F83D9AB,0x5BE0CD19};size_t blocks=(n+63)/64;if(!blocks)blocks=1;for(size_t bi=0;bi<blocks;++bi){size_t take=std::min<size_t>(64,n-bi*64);std::array<uint32_t,16>m{};for(size_t j=0;j<take;++j)m[j/4]|=uint32_t(d[off+bi*64+j])<<((j%4)*8);uint32_t fl=(bi==0?1:0)|(bi+1==blocks?2:0);if(bi+1==blocks&&last)*last={cv,m,no,(uint32_t)take,fl};auto out=b3compress(cv,m,no,(uint32_t)take,fl);for(int i=0;i<8;++i)cv[i]=out[i];}return cv;}
-static std::string blake3File(const fs::path&p){std::ifstream f(p,std::ios::binary);if(!f)return {};std::vector<unsigned char>d((std::istreambuf_iterator<char>(f)),{});size_t chunks=(d.size()+1023)/1024;if(!chunks)chunks=1;std::vector<std::array<uint32_t,8>>cvs;B3Output single{};for(size_t i=0;i<chunks;++i)cvs.push_back(b3chunk(d,i*1024,std::min<size_t>(1024,d.size()>i*1024?d.size()-i*1024:0),i,chunks==1?&single:nullptr));B3Output root{};while(cvs.size()>1){std::vector<std::array<uint32_t,8>>next;for(size_t i=0;i<cvs.size();i+=2){if(i+1==cvs.size()){next.push_back(cvs[i]);continue;}std::array<uint32_t,16>m{};for(int j=0;j<8;++j){m[j]=cvs[i][j];m[j+8]=cvs[i+1][j];}B3Output po{{0x6A09E667,0xBB67AE85,0x3C6EF372,0xA54FF53A,0x510E527F,0x9B05688C,0x1F83D9AB,0x5BE0CD19},m,0,64,4};if(cvs.size()==2)root=po;auto o=b3compress(po.cv,po.block,0,64,4);std::array<uint32_t,8>cv{};for(int j=0;j<8;++j)cv[j]=o[j];next.push_back(cv);}cvs.swap(next);}if(chunks==1)root=single;auto o=b3compress(root.cv,root.block,root.counter,root.len,root.flags|8);static const char*x="0123456789abcdef";std::string s;for(int i=0;i<8;++i)for(int j=0;j<4;++j){unsigned char c=o[i]>>(j*8);s+=x[c>>4];s+=x[c&15];}return s;}
-static std::string checksumFile(const fs::path& p,std::string alg){for(char& c:alg)c=(char)std::toupper((unsigned char)c);if(alg=="CRC32") {std::ostringstream o;o<<std::hex<<std::setfill('0')<<std::setw(8)<<crc32File(p);return o.str();}
-    if(alg=="SHA224"){Sha224Ctx h;std::ifstream f(p,std::ios::binary);if(!f)throw std::runtime_error("Cannot read input file");f.exceptions(std::ios::badbit);char b[65536];while(f){f.read(b,sizeof b);if(f.gcount()>0)h.update((unsigned char*)b,(size_t)f.gcount());}return h.finish();}
-    if(alg=="SHA3_224"){Sha3_224Ctx h;std::ifstream f(p,std::ios::binary);if(!f)throw std::runtime_error("Cannot read input file");f.exceptions(std::ios::badbit);char b[65536];while(f){f.read(b,sizeof b);if(f.gcount()>0)h.update((unsigned char*)b,(size_t)f.gcount());}return h.finish();}
-    if(alg=="BLAKE3")return blake3File(p);
+static std::vector<zfm::archive::Source> collectSources(const fs::path& target,const std::vector<fs::path>& roots){
+    auto opts=currentOptions();
+    std::vector<zfm::archive::Source> result;
+    auto append=[&](const fs::path& path,const fs::path& base){
+        if(fs::is_symlink(path))return;
+        if(fs::exists(target) && fs::equivalent(path,target))throw std::runtime_error("Archive included in selection");
+        auto name=opts.fullPaths?(opts.drives?path:path.relative_path()):path.lexically_relative(base);
+        result.push_back({path,name.generic_u8string()});
 #ifdef _WIN32
-    std::wstring name;if(alg=="MD5")name=L"MD5";else if(alg=="SHA1")name=L"SHA1";else if(alg=="SHA224")name=L"SHA224";else if(alg=="SHA256")name=L"SHA256";else if(alg=="SHA384")name=L"SHA384";else if(alg=="SHA512")name=L"SHA512";else if(alg=="SHA3_224")name=L"SHA3-224";else if(alg=="SHA3_256")name=L"SHA3-256";else if(alg=="SHA3_384")name=L"SHA3-384";else if(alg=="SHA3_512")name=L"SHA3-512";else return {};
-    BCRYPT_ALG_HANDLE h=nullptr; if(BCryptOpenAlgorithmProvider(&h,name.c_str(),nullptr,0)!=0)return {};BCRYPT_HASH_HANDLE hh=nullptr;DWORD obj=0,got=0;BCryptGetProperty(h,BCRYPT_OBJECT_LENGTH,(PUCHAR)&obj,sizeof obj,&got,0);std::vector<UCHAR> mem(obj);if(BCryptCreateHash(h,&hh,mem.data(),obj,nullptr,0,0)!=0){BCryptCloseAlgorithmProvider(h,0);return {};}std::ifstream f(p,std::ios::binary);if(!f){BCryptDestroyHash(hh);BCryptCloseAlgorithmProvider(h,0);return {};}char b[65536];while(f){f.read(b,sizeof b);if(f.gcount()>0&&BCryptHashData(hh,(PUCHAR)b,(ULONG)f.gcount(),0)!=0){BCryptDestroyHash(hh);BCryptCloseAlgorithmProvider(h,0);return {};}}if(f.bad()){BCryptDestroyHash(hh);BCryptCloseAlgorithmProvider(h,0);return {};}DWORD len=0;BCryptGetProperty(h,BCRYPT_HASH_LENGTH,(PUCHAR)&len,sizeof len,&got,0);std::vector<UCHAR> out(len);if(BCryptFinishHash(hh,out.data(),len,0)!=0)out.clear();BCryptDestroyHash(hh);BCryptCloseAlgorithmProvider(h,0);static const char* hex="0123456789abcdef";std::string s;for(auto c:out){s+=hex[c>>4];s+=hex[c&15];}return s;
-#else
-    if(alg=="SHA1")return hashFile(p,false);if(alg=="SHA256")return hashFile(p,true);return zfm::hash::portable(p,alg);
-#endif
-}
-static std::vector<fs::path> checksumFiles(const std::vector<fs::path>& roots,bool recursive,const fs::path& excluded={}){
-    std::vector<fs::path> out; std::error_code ec;
-    fs::path excludedAbs=excluded.empty()?fs::path():fs::absolute(excluded,ec);
-    auto add=[&](const fs::path& p){
-        std::error_code x; if(!fs::is_regular_file(p,x))return;
-        if(!excludedAbs.empty() && fs::equivalent(fs::absolute(p,x),excludedAbs,x))return;
-        out.push_back(p);
-    };
-    for(auto& r:roots){
-        if(fs::is_regular_file(r,ec)) add(r);
-        else if(fs::is_directory(r,ec)){
-            if(recursive){for(auto it=fs::recursive_directory_iterator(r,fs::directory_options::skip_permission_denied,ec);it!=fs::recursive_directory_iterator();it.increment(ec)){if(ec){ec.clear();continue;}add(it->path());}}
-            else for(auto it=fs::directory_iterator(r,fs::directory_options::skip_permission_denied,ec);it!=fs::directory_iterator();it.increment(ec)){if(ec){ec.clear();continue;}add(it->path());}
+        if(opts.storeAds && fs::is_regular_file(path)){
+            WIN32_FIND_STREAM_DATA stream{};
+            HANDLE h=FindFirstStreamW(path.c_str(),FindStreamInfoStandard,&stream,0);
+            if(h==INVALID_HANDLE_VALUE){
+                if(GetLastError()!=ERROR_HANDLE_EOF && GetLastError()!=ERROR_INVALID_PARAMETER)
+                    throw std::runtime_error("Cannot enumerate NTFS streams");
+                return;
+            }
+            struct Handle{HANDLE h;~Handle(){FindClose(h);}} guard{h};
+            do{
+                std::wstring suffix=stream.cStreamName;
+                auto end=suffix.rfind(L":$DATA");
+                if(end!=std::wstring::npos && end>1){
+                    suffix.resize(end);
+                    result.push_back({path.wstring()+suffix,name.generic_u8string()+fs::path(suffix).u8string()});
+                }
+            }while(FindNextStreamW(h,&stream));
+            if(GetLastError()!=ERROR_HANDLE_EOF)throw std::runtime_error("Incomplete NTFS stream list");
         }
+#endif
+    };
+    for(auto& root:roots){
+        auto path=fs::absolute(root).lexically_normal();
+        if(path.filename().empty())path=path.parent_path();
+        if(fs::is_symlink(path))throw std::runtime_error("Symbolic link selected");
+        if(!path.filename().empty())append(path,path.parent_path());
+        if(fs::is_directory(path))for(auto& file:fs::recursive_directory_iterator(path))
+            if(!file.is_symlink() && (file.is_regular_file() || file.is_directory()))append(file.path(),path.parent_path());
     }
-    return out;
+    return result;
 }
+static bool builtinAdd(const fs::path& archive,const fs::path& source){
+    zfm::archive::Stats stats;
+    auto files=collectSources(archive,{source});
+    if(enabled("Encrypt") && !fs::exists(archive) && !zfm::archive::hasPassword(archive))
+        throw std::runtime_error("Set ZFM_PASSWORD for encrypted creation");
+    return zfm::archive::pack(archive,files,configuredLevel(),stats);
+}
+#include "checksum_digest.h"
 static std::string checksumExt(const std::string& a){std::string x=a;for(char&c:x)c=(char)std::toupper((unsigned char)c);if(x=="CRC32")return ".sfv";for(char& c:x)c=c=='_'?'-':char(std::tolower(static_cast<unsigned char>(c)));return "."+x;}
 static bool showProgress(const std::string& title,const std::string& detail,
                          size_t current,size_t total,const std::string& background,bool animated=false){
-    return zfm::console::progress(title,detail,current,total,background,russian()?"Отмена":"Cancel",animated);
+    return zfm::console::progress(title,detail,current,total,background,russian()?"Отмена":"Cancel",animated,russian());
 }
-static bool createChecksums(const std::vector<fs::path>& roots,const fs::path& output,
-                            const std::string& alg,bool recursive,bool separate,bool unixFormat,
-                            bool perDirectory=false,bool* cancelled=nullptr){
-    const auto files=checksumFiles(roots,recursive,separate||perDirectory?fs::path():output);
-    if(!separate && !perDirectory && fs::is_symlink(output))return false;
-    const auto ext=checksumExt(alg);
-    std::map<fs::path,std::vector<const fs::path*>> groups;
-    size_t total=0,done=0;
-    for(const auto& file:files){
-        auto target=output;
-        if(separate){target=file;target+=ext;}
-        else if(perDirectory){
-            target=file.parent_path()/("Checksums"+ext);
-            std::error_code ec;
-            if(file==target || fs::equivalent(file,target,ec))continue;
-        }
-        groups[target].push_back(&file);
-        ++total;
-    }
-    if(!total)return false;
-    if(separate || perDirectory || cancelled){
-        size_t existing=0;
-        for(const auto& group:groups){
-            std::error_code ec;
-            const auto status=fs::symlink_status(group.first,ec);
-            if(ec && ec!=std::errc::no_such_file_or_directory)return false;
-            if(!fs::exists(status))continue;
-            if(!fs::is_regular_file(status))return false;
-            ++existing;
-        }
-        if(existing && !zfm::console::confirm(russian()?"Контрольные суммы":"Checksums",
-            (russian()?"Заменить существующие файлы: ":"Replace existing files: ")+std::to_string(existing)+"?",
-            russian()?"Да":"Yes",russian()?"Нет":"No")){
-            if(cancelled)*cancelled=true;
-            return false;
-        }
-    }
-    const auto title=russian()?"Создание контрольных сумм":"Creating checksums";
-    const auto nl=unixFormat?"\n":"\r\n";
-    for(const auto& group:groups){
-        const auto& target=group.first;
-        auto base=target.parent_path();
-        if(base.empty())base=fs::current_path();
-        zfm::StagingDirectory stage(target);
-        auto temporary=stage.path()/"manifest";
-        std::ofstream out;
-        for(const auto* file:group.second){
-            if(!showProgress(title,pathText(file->filename()),done,total,themePanel())){
-                if(cancelled)*cancelled=true;
-                return false;
-            }
-            std::error_code ec;
-            auto rel=separate||perDirectory?file->filename():fs::relative(*file,base,ec);
-            if(ec)rel=file->filename();
-            const auto sum=checksumFile(*file,alg);
-            if(sum.empty())return false;
-            if(!out.is_open())out.open(temporary,std::ios::binary);
-            if(!(out<<sum<<"  *"<<(unixFormat?rel.generic_u8string():pathText(rel))<<nl))return false;
-            ++done;
-        }
-        out.close();
-        if(!out)return false;
-        fs::rename(temporary,target);
-    }
-    showProgress(title,russian()?"Готово":"Done",total,total,themePanel());
-    return true;
-}
-
-static std::string verifyChecksums(const fs::path& manifest,bool* passed=nullptr){
-    if(passed)*passed=false;
-    std::ifstream f(manifest);if(!f)return "MISSING manifest\n";
-    std::string ext=manifest.extension().string();std::transform(ext.begin(),ext.end(),ext.begin(),[](unsigned char c){return (char)std::tolower(c);});
-    std::string alg="SHA256";if(ext==".sfv")alg="CRC32";else if(ext==".md5")alg="MD5";else if(ext==".sha1")alg="SHA1";else if(ext==".sha224")alg="SHA224";else if(ext==".sha256")alg="SHA256";else if(ext==".sha384")alg="SHA384";else if(ext==".sha512")alg="SHA512";else if(ext==".sha3-224")alg="SHA3_224";else if(ext==".sha3-256")alg="SHA3_256";else if(ext==".sha3-384")alg="SHA3_384";else if(ext==".sha3-512")alg="SHA3_512";else if(ext==".blake3")alg="BLAKE3";
-    std::string line,out;int ok=0,bad=0,missing=0;
-    size_t number=0;
-    while(std::getline(f,line)){
-        ++number;
-        if(!line.empty() && line.back()=='\r')line.pop_back();
-        if(number==1 && line.compare(0,3,"\xef\xbb\xbf")==0)line.erase(0,3);
-        auto invalid=[&]{++bad;out+="ERROR   "+std::to_string(number)+"\n";};
-
-        size_t begin=line.find_first_not_of(" \t"); if(begin==std::string::npos)continue; line.erase(0,begin);
-        if(line.empty()||line[0]=='#'||line[0]==';')continue;
-        std::string sum,path;
-        // BSD format: SHA1 (file name) = digest
-        size_t open=line.find(" ("); size_t close=(open==std::string::npos)?std::string::npos:line.find(") =",open+2);
-        if(open!=std::string::npos&&close!=std::string::npos){
-            path=line.substr(open+2,close-(open+2)); size_t eq=line.find_first_not_of(" \t",close+3); if(eq==std::string::npos){invalid();continue;} sum=line.substr(eq);
-            std::string prefix=line.substr(0,open); std::transform(prefix.begin(),prefix.end(),prefix.begin(),[](unsigned char c){return (char)std::toupper(c);});
-            prefix.erase(std::remove(prefix.begin(),prefix.end(),'-'),prefix.end());
-            if((ext==".sha"||ext==".txt")&&prefix.find("SHA")!=std::string::npos)alg=prefix;
-        } else {
-            const size_t split=line.find_first_of(" \t"); if(split==std::string::npos){invalid();continue;}
-            sum=line.substr(0,split); path=line.substr(split); size_t first=path.find_first_not_of(" \t"); if(first==std::string::npos){invalid();continue;} path.erase(0,first); if(!path.empty()&&(path.front()=='*'||path.front()==' '))path.erase(0,1);
-        }
-        while(!path.empty()&&(path.back()=='\r'||path.back()=='\n'))path.pop_back();
-        if(path.empty()||sum.empty()){invalid();continue;}
-        std::transform(sum.begin(),sum.end(),sum.begin(),[](unsigned char c){return (char)std::tolower(c);});
-        std::replace(path.begin(),path.end(),'\\','/');
-        fs::path p=manifest.parent_path()/fs::u8path(path);
-        if(!fs::is_regular_file(p)){++missing;out+="MISSING "+path+"\n";continue;}
-        auto got=checksumFile(p,alg);
-        if(got==sum){++ok;out+="OK      "+path+"\n";}else{++bad;out+="BAD     "+path+"\n";}
-    }
-    if(passed)*passed=ok>0 && !bad && !missing && !f.bad();
-    out+="\nOK="+std::to_string(ok)+" BAD="+std::to_string(bad)+" MISSING="+std::to_string(missing)+"\n";return out;
-}
-static std::string capabilities(){return "embedded libzpaq 7.15\nclassic compression levels 0..5; modern levels 0..6\nlist, add/update, extract, test, history, rollback, repair\nchecksums: CRC32, MD5, SHA1, SHA224, SHA256, SHA384, SHA512, SHA3-224/256/384/512, BLAKE3\nrecursive selection, separate manifests, UTF-8 names and Unix line endings\nexternal archiver processes: disabled\n";}
+#include "checksum_manifest.h"
+static std::string capabilities(){return "embedded libzpaq 7.15\nclassic compression levels 0..5; modern levels 0..6\nlist, add/update, extract, test, history, restore, logical deletion, text search, AES-CTR, volume reading\nchecksums: CRC32, MD5, SHA1, SHA224, SHA256, SHA384, SHA512, SHA3-224/256/384/512, BLAKE3\nrecursive selection, separate manifests, UTF-8 names and Unix line endings\nexternal archiver processes: disabled\n";}
 static void pauseMsg(const std::string&); static std::string dialogForm(const std::string&,const std::string&,const std::string& initial={});
 static int key();
 static void scan(Panel&);
@@ -518,12 +439,12 @@ static void about(){
         platform,compiler.str(),stamp.str()
     });
 }
-static void help(){
-    const std::string text=russian()?
-        "ОСНОВНЫЕ КЛАВИШИ\nTab        перейти между панелями\nEnter      открыть файл, каталог или архив\nBackspace  вернуться на уровень выше\nInsert     отметить файл или каталог\nShift+↑/↓  отметить и переместить курсор\n\nФАЙЛОВЫЕ ОПЕРАЦИИ\nF2         добавить в архив\nF3         просмотр файла или сведения об архиве\nF4         распаковать архив\nF5         копировать или извлечь выделенное\nF6         переместить в соседнюю панель\nF7         создать каталог\nF8         удалить выбранные элементы\n\nМЕНЮ И ВЫХОД\nF9         открыть меню под активным пунктом\nAlt+F1/F2  выбрать путь для левой или правой панели\nEsc        закрыть меню или диалог\nF10        выйти из программы\n\nВ меню можно использовать мышь. Навигация циклическая."
-        :
-        "MAIN KEYS\nTab        switch panels\nEnter      open a file, directory or archive\nBackspace  go to the parent level\nInsert     mark a file or directory\nShift+Up/Down mark and move the cursor\n\nFILE OPERATIONS\nF2         add to archive\nF3         view a file or archive information\nF4         extract an archive\nF5         copy or extract selection\nF6         move to the other panel\nF7         create a directory\nF8         delete selected items\n\nMENUS AND EXIT\nF9         open the menu under the active heading\nAlt+F1/F2  choose a path for the left or right panel\nEsc        close a menu or dialog\nF10        exit the program\n\nMenus also support the mouse. Navigation wraps around.";
-    zfm::console::viewer(std::string(PRODUCT)+(russian()?" — Справка":" — Help"),text,themeBg());
+static void drawDesktop(const Panel&,const Panel&,int,int,int,int);
+static void help(const Panel& left,const Panel& right,int active){
+    zfm::console::showHelp(zfm::helpTopics(russian()),russian(),themeBg(),[&]{
+        auto [w,h]=terminalSize();
+        drawDesktop(left,right,active,std::max(40,w),std::max(16,h),-1);
+    });
 }
 static int key(){return zfm::console::readKey();}
 static void scan(Panel& p) {
@@ -627,12 +548,14 @@ static void panel(const Panel& p, int x, int width, int height, bool active) {
         }
         else out<<std::string(inner,' ');
     }
-    panelFrame(x,width,height,base,std::string(p.archive?" ZPAQ ":" ")+pathText(p.cwd));
+    panelFrame(x,width,height,base,std::string(p.archive?" ZPAQ ":" ")+pathText(p.cwd)+(p.archive && !p.archivePrefix.empty()?"/"+p.archivePrefix:""));
 }
 static bool ensureDirectory(const fs::path& directory);
 struct ConflictResult { int action=3; fs::path target; };
 static ConflictResult resolveConflict(const std::string& operation,const fs::path& existing);
 static std::vector<std::string> marked(const Panel& p) { std::vector<std::string> r; for(auto const& i:p.items) if(i.marked&&i.name!="..") r.push_back(i.name); if(r.empty()&&p.cursor<p.items.size()&&p.items[p.cursor].name!="..") r.push_back(p.items[p.cursor].name); return r; }
+#include "archive_dialogs.h"
+#include "archive_jobs.h"
 static void addArchive(Panel& left,Panel& right,int active){
     Panel& current=active?right:left; Panel& other=active?left:right; Panel& source=current.archive?other:current; auto names=marked(source);
     if(source.archive||names.empty()){errorMsg(russian()?"Ошибка":"Error",russian()?"Выберите файлы или каталоги на диске":"Select files or directories on disk");return;}
@@ -644,16 +567,56 @@ static void addArchive(Panel& left,Panel& right,int active){
         auto answer=dialogForm(russian()?"Добавить в архив":"Add to archive",(russian()?"Добавить в архив, объектов: ":"Add to archive, objects: ")+std::to_string(names.size()),pathText(target));
         if(answer.empty())return; { fs::path entered=fs::u8path(answer); target=entered.is_absolute()?entered:(other.cwd/entered); } if(!target.has_extension())target+=".zpaq";
         auto ext=pathText(target.extension());for(char& c:ext)c=(char)std::tolower((unsigned char)c);if(ext!=".zpaq"||fs::is_symlink(target))throw std::runtime_error(russian()?"Укажите файл .zpaq":"Specify a .zpaq file");
-        if(fs::exists(target)){std::vector<std::string> existing;if(!fs::is_regular_file(target)||!builtinList(target,existing)||existing.empty())throw std::runtime_error(russian()?"Неверный архив":"Invalid archive");
+        if(fs::exists(target) && !unlock(target))return;
+        ReleasePassword release{other.archive && target==other.archivePath?fs::path{}:target};
+        if(fs::exists(target)){std::vector<std::string> existing;if(!fs::is_regular_file(target)||!builtinList(target,existing))throw std::runtime_error(russian()?"Неверный архив":"Invalid archive");
             std::vector<std::string> choices=russian()?std::vector<std::string>{"Добавить в существующий","Выбрать другой файл","Отмена"}:std::vector<std::string>{"Add to existing","Choose another file","Cancel"};
             int action=zfm::console::select(russian()?"Архив уже существует":"Archive already exists",choices,themePanel(),0);if(action<0||action==2)return;
             if(action==1){std::string replacement=dialogForm(russian()?"Добавить в архив":"Add to archive",russian()?"Имя нового архива":"New archive name",pathText(target));if(replacement.empty())return;target=source.cwd/fs::u8path(replacement);if(!target.has_extension())target+=".zpaq";if(fs::exists(target)){errorMsg(russian()?"Ошибка":"Error",russian()?"Архив с таким именем уже существует":"An archive with this name already exists");return;}}
         }
-        struct SourceItem{fs::path path;std::string name;};std::vector<SourceItem> files;
-        for(const auto& name:names){fs::path root=source.cwd/fs::u8path(name);if(fs::exists(target)&&fs::equivalent(root,target))throw std::runtime_error((russian()?"Недопустимый источник: ":"Invalid source: ")+name);if(fs::is_regular_file(root)){files.push_back({root,name});continue;}if(fs::is_directory(root)){std::error_code ec;for(auto it=fs::recursive_directory_iterator(root,ec);it!=fs::recursive_directory_iterator();it.increment(ec)){if(ec)break;if(it->is_regular_file(ec)){auto rel=fs::relative(it->path(),source.cwd,ec);auto relText=rel.u8string();files.push_back({it->path(),std::string(relText.begin(),relText.end())});}}}}
-        if(files.empty())throw std::runtime_error(russian()?"В выбранных каталогах нет файлов":"Selected directories contain no files");
-        size_t done=0; for(const auto& item:files){if(!showProgress(russian()?"Добавление в архив":"Adding to archive",item.name,done,files.size(),themePanel()))return;if(!builtinAddAs(target,item.path,item.name))throw std::runtime_error((russian()?"Ошибка добавления: ":"Could not add: ")+item.name);++done;} showProgress(russian()?"Добавление в архив":"Adding to archive",russian()?"Готово":"Done",files.size(),files.size(),themePanel());
+        if(!fs::exists(target)){
+            if(!release.path.empty() && release.path!=target)zfm::archive::forget(release.path);
+            release.path=target;
+            if(!unlock(target,true))return;
+        }
+        auto opts=currentOptions();
+        const int level=configuredLevel();
+        auto estimate=estimateMiB();
+        if(enabled("MemoryWarning") && estimate>=1024 &&
+           !confirmDialog(russian()?"Память":"Memory",std::to_string(estimate)+(russian()?" МиБ или больше. Продолжить?":" MiB or more. Continue?")))return;
+        if(fs::exists(target) && !opts.keep &&
+           !confirmDialog(russian()?"Новый снимок":"New snapshot",russian()?"Пометить невыбранные файлы удалёнными?":"Mark unselected files as deleted?"))return;
+        int rollback=0;
+        if(fs::exists(target) && enabled("RollbackSupport")){
+            auto v=dialogForm(russian()?"Откат":"Rollback",russian()?"Базовая версия (0 — последняя)":"Base version (0 for latest)","0");
+            if(v.empty())return;
+            if(v.size()>8 || v.find_first_not_of("0123456789")!=std::string::npos)throw std::runtime_error("Invalid version");
+            rollback=std::stoi(v);
+        }
+        if(enabled("BackgroundOpWarning") && fs::exists(fs::path(target)+=".zfm-lock"))
+            throw std::runtime_error(russian()?"Другая запись ещё не завершена":"Another writer is active");
+        std::vector<fs::path> paths;
+        for(auto& name:names)paths.push_back(source.cwd/fs::u8path(name));
+        auto files=collectSources(target,paths);
+        if(files.empty())throw std::runtime_error("No input files");
+        if(queueJob(target,target,true,[target,files,level,rollback](auto& stop,auto& stats){
+            return zfm::archive::pack(target,files,level,stats,stop,rollback);
+        }))return;
+        if(!showProgress(russian()?"Упаковка":"Packing",pathText(target.filename()),0,1,themePanel(),true))return;
+        zfm::archive::Stats stats;
+        bool cancelled=false;
+        bool ok=zfm::console::withActivity([&](auto stop){
+            return zfm::archive::pack(target,files,level,stats,stop,rollback);
+        },cancelled);
+        if(!ok && !cancelled)throw std::runtime_error(russian()?"Ошибка записи архива":"Archive update failed");
+        if(enabled("CompressionBlockStats") && ok)
+            zfm::console::viewer(russian()?"Статистика":"Statistics",
+                std::string(russian()?"Прочитано, байт: ":"Input bytes: ")+std::to_string(stats.bytes)+
+                (russian()?"\nЗаписано: ":"\nWritten: ")+std::to_string(stats.stored)+
+                (russian()?"\nПовторно использовано: ":"\nReused: ")+std::to_string(stats.reused)+
+                (russian()?"\nБлоков: ":"\nBlocks: ")+std::to_string(stats.blocks),themePanel());
         scan(left);scan(right);
+        if(cancelled)return;
         Panel& destination=other;
         destination.archive=false;destination.archivePath.clear();destination.archivePrefix.clear();destination.cwd=target.parent_path();scan(destination);
         for(size_t i=0;i<destination.items.size();++i)if(destination.items[i].name==pathText(target.filename())){destination.cursor=i;break;}
@@ -667,7 +630,6 @@ static bool runExtraction(Extract extract,const std::string& error){
     return ok;
 }
 
-static void drawDesktop(const Panel&,const Panel&,int,int,int,int);
 static zfm::console::FormResult extractionForm(const Panel& source,const Panel& other,
         const std::string& prompt,const std::string& initial,const std::string& mask={}){
     auto answer=zfm::console::form(russian()?"Распаковка":"Extract",prompt,themePanel(),initial,
@@ -688,7 +650,7 @@ static void noMaskMatches(){
 static void extractPanel(const Panel& q,Panel& other,bool copy){
     const auto names=marked(q);
     const bool all=!copy || names.empty();
-    const std::string prefix=copy?q.archivePrefix:std::string{};
+    const std::string prefix=copy || enabled("ShowAllVersions")?q.archivePrefix:std::string{};
     const auto title=russian()?"Распаковка":"Extract";
     const auto base=other.archive?other.archivePath.parent_path():other.cwd;
     std::string label=all?(russian()?"Все файлы":"All files"):
@@ -725,9 +687,18 @@ static void extractPanel(const Panel& q,Panel& other,bool copy){
             return;
         }
         if(!ensureDirectory(dest))return;
-        if(!showProgress(title,label,0,1,themePanel(),true))return;
+        bool browsing=!prefix.empty() || (copy && !names.empty());
+        if(queueJob(q.archivePath,dest,false,[path=q.archivePath,dest,selected,prefix,browsing](auto& stop,auto&){
+            return zfm::archive::extractSelected(path,dest,selected,prefix,stop,browsing);
+        }))return;
+        const auto count=std::count_if(selected.begin(),selected.end(),[](const auto& path){
+            return !path.empty() && path.back()!='/' && path.back()!='\\';
+        });
+        const auto detail=selected.size()==1?selected.front():
+            (count?std::string(russian()?"Файлов: ":"Files: ")+std::to_string(count):label);
+        if(!showProgress(title,detail,0,1,themePanel(),true))return;
         runExtraction([&](auto stop){
-            return zfm::archive::extractSelected(q.archivePath,dest,selected,prefix,stop);
+            return zfm::archive::extractSelected(q.archivePath,dest,selected,prefix,stop,!prefix.empty() || (copy && !names.empty()));
         },russian()?"Не удалось извлечь выбранные файлы":"Could not extract selected files");
         if(!other.archive)scan(other);
         return;
@@ -748,8 +719,17 @@ static void unpackSelection(Panel& q, Panel& other){
     names.erase(std::remove_if(names.begin(),names.end(),[](const auto& name){return !isArchiveName(name);}),names.end());
     if(names.empty())return;
     size_t done=0; for(const auto& name:names){
-        if(!showProgress(russian()?"Распаковка":"Extracting",name,done,names.size(),themePanel(),true))return;
+        const auto detail=names.size()>1?std::to_string(done+1)+"/"+std::to_string(names.size())+"  "+name:name;
+        if(!showProgress(russian()?"Распаковка":"Extracting",detail,done,names.size(),themePanel(),true))return;
         fs::path archive=q.cwd/fs::u8path(name);
+        if(!unlock(archive))return;
+        ReleasePassword release{archive};
+        if(names.size()==1 && queueJob(archive,dest,false,[archive,dest,mask](auto& stop,auto&){
+            if(mask.all())return zfm::archive::extract(archive,dest,stop);
+            auto files=zfm::archive::selectNames(archive,{},{});
+            files.erase(std::remove_if(files.begin(),files.end(),[&](const auto& p){return !mask.includes(p);}),files.end());
+            return zfm::archive::extractSelected(archive,dest,files,{},stop);
+        }))return;
         if(!runExtraction([&](auto stop){
             if(mask.all())return zfm::archive::extract(archive,dest,stop);
             auto files=zfm::archive::selectNames(archive,{},{});
@@ -783,17 +763,32 @@ static void refreshLocalPanel(Panel& p){
     }
 }
 
-static void checksumDialog(Panel& left,Panel& right,int active,bool verify){
+static void checksumDialog(Panel& left,Panel& right,int active,bool verify,bool prompt=false){
     Panel& q=active==0?left:right;
-    if(verify){
-        std::string manifest;
-        if(q.cursor<q.items.size()&&!q.items[q.cursor].dir&&isChecksumName(q.items[q.cursor].name))manifest=pathText(q.cwd/fs::u8path(q.items[q.cursor].name));
-        else manifest=dialogForm(russian()?"Проверка контрольных сумм":"Verify checksums",russian()?"Файл манифеста":"Manifest file");
-        if(manifest.empty()) return;
-        const std::string result=verifyChecksums(fs::u8path(manifest));
-        zfm::console::viewer(russian()?"Результаты проверки":"Verification results",result,themeBg());
+    if(q.archive){
+        errorMsg(russian()?"Контрольные суммы":"Checksums",
+                 russian()?"Сначала извлеките файлы на диск клавишей F5.":"Extract the files to disk with F5 first.");
         return;
     }
+    if(verify){
+        std::vector<fs::path> requests;
+        const bool current=q.cursor<q.items.size()&&!q.items[q.cursor].dir&&isChecksumName(q.items[q.cursor].name);
+        if(!prompt && current)requests.push_back(q.cwd/fs::u8path(q.items[q.cursor].name));
+        else{
+            if(!prompt)for(auto& item:q.items)if(item.marked && !item.dir)requests.push_back(q.cwd/fs::u8path(item.name));
+            if(requests.empty()){
+                auto mask=dialogForm(russian()?"Проверка контрольных сумм":"Verify checksums",
+                    russian()?"Файл или маска (*.sha;*.sfv)":"File or mask (*.sha;*.sfv)",
+                    prompt ? "*.sha" : "");
+                if(mask.empty())return;
+                requests.push_back(q.cwd/fs::u8path(mask));
+            }
+        }
+        zfm::console::checksumMonitor(requests.size() == 1 ? pathText(requests.front().filename()) : std::string{},russian(),
+            [&](const auto& sink){checkRequest(requests,sink);});
+        return;
+    }
+
     auto& settings=gSettings.plugin;
     auto redraw=[&]{
         const auto [width,height]=terminalSize();
@@ -811,7 +806,7 @@ static void checksumDialog(Panel& left,Panel& right,int active,bool verify){
             russian()?"Сохранить файл контрольных сумм как":"Save checksums file as",
             pathText(q.cwd/("Checksums"+checksumExt(alg))));
         if(path.empty())return;
-        output=fs::u8path(path);
+        output=q.cwd/fs::u8path(path);
         redraw();
     }
     std::vector<fs::path> roots;
@@ -872,12 +867,12 @@ static bool transferItems(Panel& q,Panel& other,const std::vector<std::string>& 
     };
     for(const auto& name:names)if(!safe(q.cwd/fs::u8path(name),target))return false;
     if(!ensureDirectory(target))return false;
-    size_t done=0;
+    std::vector<std::pair<fs::path,fs::path>> copies;
+    std::set<fs::path> targets;
     for(const auto& name:names){
         const auto source=q.cwd/fs::u8path(name);
         auto dst=target/fs::u8path(name);
-        if(!move && !showProgress(title,name,done,names.size(),themePanel()))return false;
-        ++done;
+
         if(fs::exists(dst)){
             auto conflict=resolveConflict(title,dst);
             if(conflict.action==1)continue;
@@ -889,13 +884,34 @@ static bool transferItems(Panel& q,Panel& other,const std::vector<std::string>& 
             }
         }
         if(!safe(source,dst))return false;
-        std::error_code ec;
-        if(move)fs::rename(source,dst,ec);
-        else fs::copy(source,dst,fs::copy_options::recursive|fs::copy_options::overwrite_existing|
-                      fs::copy_options::copy_symlinks,ec);
-        if(ec){errorMsg(title,ec.message());return false;}
+        if(move){
+            std::error_code ec;
+            fs::rename(source,dst,ec);
+            if(ec){errorMsg(title,ec.message());return false;}
+        }else{
+            if(!targets.insert(dst.lexically_normal()).second){
+                errorMsg(title,russian()?"Совпадают имена назначения":"Duplicate target names");
+                return false;
+            }
+            copies.emplace_back(source,dst);
+        }
     }
-    return true;
+    if(copies.empty())return true;
+    const auto detail=copies.size()==1?pathText(copies.front().first.filename()):
+        std::string(russian()?"Объектов: ":"Items: ")+std::to_string(copies.size());
+    if(!showProgress(title,detail,0,1,themePanel(),true))return false;
+    bool cancelled=false;
+    try{
+        return zfm::console::withActivity([&](const auto& stop){
+            zfm::CopyBatch batch;
+            for(const auto& pair:copies){
+                if(stop(0,0))return false;
+                batch.add(pair.first,pair.second,stop);
+                if(cancelled)return false;
+            }
+            return batch.run(stop);
+        },cancelled);
+    }catch(const std::exception& e){errorMsg(title,e.what());return false;}
 }
 static void transfer(Panel& q,Panel& other,const std::vector<std::string>& names,bool move){
     if(names.empty() || q.archive)return;
@@ -905,12 +921,23 @@ static void transfer(Panel& q,Panel& other,const std::vector<std::string>& names
     if(completed && move)for(auto& item:q.items)item.marked=false;
 }
 
+static void viewEntry(Panel& q){
+    if(q.cursor>=q.items.size())return;
+    const auto& item=q.items[q.cursor];
+    if(!q.archive){if(!item.dir)viewFile(q.cwd/fs::u8path(item.name));return;}
+    if(item.dir){
+        zfm::console::viewer(russian()?"Информация об архиве":"Archive information",zfm::archive::describe(q.archivePath),themePanel());
+        return;
+    }
+    if(item.size>10*1024*1024)throw std::runtime_error(russian()?"Файл больше 10 МиБ":"File exceeds 10 MiB");
+    zfm::StagingDirectory tmp(fs::temp_directory_path()/"preview");
+    if(!zfm::archive::extractSelected(q.archivePath,tmp.path(),{q.archivePrefix+item.name},q.archivePrefix,{},true))
+        throw std::runtime_error(russian()?"Ошибка просмотра":"Preview failed");
+    viewFile(tmp.path()/fs::u8path(item.name));
+}
 static void menuFileAction(Panel& left,Panel& right,int active,size_t item,bool& leave){
     Panel& q=active==0?left:right; Panel& o=active==0?right:left; auto names=marked(q);
-    if(item==0){
-        if(q.archive||names.empty()||q.cursor>=q.items.size()||q.items[q.cursor].dir)return;
-        viewFile(q.cwd/fs::u8path(names.front())); return;
-    }
+    if(item==0){viewEntry(q);return;}
     if(item==2){
         if(q.archive){extractPanel(q,o,true);return;}
         if(names.empty())return; transfer(q,o,names,false); return;
@@ -925,7 +952,15 @@ static void menuFileAction(Panel& left,Panel& right,int active,size_t item,bool&
     }
     if(item==5){
         if(names.empty())return;
-        if(q.archive){errorMsg(russian()?"Ошибка операции":"Operation error",russian()?"Удаление внутри архива недоступно":"Delete inside an archive is unavailable");return;}
+        if(q.archive){
+            if(enabled("ShowAllVersions"))throw std::runtime_error(russian()?"Для удаления отключите показ версий":"Turn off history view before deleting");
+            auto entries=zfm::archive::selectNames(q.archivePath,q.archivePrefix,names);
+            if(!entries.empty() && confirmDialog(russian()?"Удаление":"Delete",russian()?"Пометить удалёнными в новом снимке?":"Mark deleted in a new snapshot?")){
+                if(!zfm::archive::removeEntries(q.archivePath,entries))throw std::runtime_error("ZPAQ update failed");
+                scan(q);if(o.archive && o.archivePath==q.archivePath)scan(o);
+            }
+            return;
+        }
         std::string prompt=(russian()?"Удалить элементов: ":"Delete items: ")+std::to_string(names.size()); if(gSettings.plugin["ConfirmDelete"]!="0" && !confirmDialog(russian()?"Удаление":"Delete",prompt))return;
         for(const auto& n:names){std::error_code ec;fs::remove_all(q.cwd/fs::u8path(n),ec);if(ec){errorMsg(russian()?"Ошибка удаления":"Delete error",ec.message());break;}} refreshLocalPanel(q);refreshLocalPanel(o); return;
     }
@@ -937,9 +972,9 @@ static void configurationDialog(Panel& left,Panel& right,int active,int initialC
     int selected=0;
     const bool oneShot=initialChoice>=0;
     for(;;){
-        std::vector<std::string> items=russian()?std::vector<std::string>{"Движок упаковки...","Цветовая схема...","Язык интерфейса...","Уровень сжатия...","Алгоритм контрольных сумм...","Подтверждение удаления...","О программе...","Сохранить настройки","Закрыть"}:std::vector<std::string>{"Packing engine...","Color scheme...","Interface language...","Compression level...","Checksum algorithm...","Delete confirmation...","About...","Save settings","Close"};
+        std::vector<std::string> items=russian()?std::vector<std::string>{"Движок упаковки...","Цветовая схема...","Язык интерфейса...","Уровень сжатия...","Алгоритм контрольных сумм...","Подтверждение удаления...","О программе...","Сохранить настройки","Параметры ZPAQ...","Закрыть"}:std::vector<std::string>{"Packing engine...","Color scheme...","Interface language...","Compression level...","Checksum algorithm...","Delete confirmation...","About...","Save settings","ZPAQ options...","Close"};
         int choice=oneShot?initialChoice:zfm::console::select(russian()?"Конфигурация ZPAQ-fm":"ZPAQ-fm configuration",items,themePanel(),std::min(selected,(int)items.size()-1));
-        if(choice<0||choice==8)break;
+        if(choice<0||choice==9)break;
         selected=choice;
         if(choice==0){
             int n=zfm::console::horizontalPair(russian()?"Движок упаковки":"Packing engine",
@@ -989,7 +1024,8 @@ static void configurationDialog(Panel& left,Panel& right,int active,int initialC
         else if(choice==5){std::vector<std::string> values=russian()?std::vector<std::string>{"Да","Нет"}:std::vector<std::string>{"Yes","No"};int n=zfm::console::select(russian()?"Подтверждение удаления":"Delete confirmation",values,themePanel(),gSettings.plugin["ConfirmDelete"]=="0"?1:0);if(n>=0)gSettings.plugin["ConfirmDelete"]=n==0?"1":"0";}
         else if(choice==6){about();if(oneShot)break;continue;}
 
-        if(!zfm::console::lastDialogCancelled())saveSettings();
+        else if(choice==8){archiveSettingsDialog(left,right,active);if(oneShot)break;continue;}
+        if(!zfm::console::lastDialogCancelled()){applyOptions();saveSettings();}
         if(oneShot)break;
     }
 }
@@ -1041,7 +1077,13 @@ static void drawDesktop(const Panel& left,const Panel& right,int active,int W,in
     panel(left,1,split,H-1,active==0);
     panel(right,split+1,W-split,H-1,active==1);
     const Panel& current=active?right:left;
-    zfm::console::paint()<<ansiAt(H-1,1)<<themeStatus()<<selectionInfo(current,W)<<"\x1b[0m";
+    zfm::console::paint()<<ansiAt(H-1,1)<<themeStatus();
+    std::string running;
+    if(!jobs.empty()){
+        int n=jobs.front()->percent;
+        running="[B "+std::to_string(jobs.size())+" "+(n<0?std::string("…"):std::to_string(n)+"%")+"] ";
+    }
+    zfm::console::paint()<<running<<selectionInfo(current,W-int(utf8Width(running)))<<"\x1b[0m";
     drawFunctionBar(W,H);
 }
 static void choosePanelSort(Panel& p){
@@ -1067,10 +1109,11 @@ static int topMenu(Panel& left,Panel& right,int active,int requestedCategory=-1)
     auto itemsFor=[&](int c){
         if(c==0||c==4)return russian()?std::vector<std::string>{"Выбор диска...","Формат списка...","Порядок сортировки...","Фильтр...","────────────────────────","Перечитать панель"}:std::vector<std::string>{"Select drive...","Listing format...","Sort order...","Filter...","────────────────────────","Reread panel"};
         if(c==1)return russian()?std::vector<std::string>{"Просмотр","────────────────────────","Копирование","Переименование","Создание каталога","Удалить","────────────────────────","Распаковать из архива","────────────────────────","Выход"}:std::vector<std::string>{"View","────────────────────────","Copy","Rename","Create directory","Delete","────────────────────────","Unpack archive","────────────────────────","Exit"};
-        if(c==2)return russian()?std::vector<std::string>{"Добавить в архив...","Извлечь из архива...","────────────────────────","Выделить по маске...","Снять выделение по маске...","Инвертировать выбор","Выделить все","Снять выделение со всех","────────────────────────","Создать контрольные суммы...","Проверить контрольные суммы..."}:std::vector<std::string>{"Add to archive...","Extract archive...","────────────────────────","Select by mask...","Unselect by mask...","Invert selection","Select all","Unselect all","────────────────────────","Create checksums...","Verify checksums..."};
-        return russian()?std::vector<std::string>{"Движок упаковки...","Цветовая схема...","Язык интерфейса...","Уровень сжатия...","Алгоритм контрольных сумм...","Подтверждение удаления...","О программе...","Сохранить настройки"}:std::vector<std::string>{"Packing engine...","Color scheme...","Interface language...","Compression level...","Checksum algorithm...","Delete confirmation...","About...","Save settings"};
+        if(c==2)return russian()?std::vector<std::string>{"Добавить в архив...","Извлечь из архива...","────────────────────────","Выделить по маске...","Снять выделение по маске...","Инвертировать выбор","Выделить все","Снять выделение со всех","────────────────────────","Создать контрольные суммы...","Проверить контрольные суммы...","История архива...","Проверить архив","Найти текст в архиве...","Фоновые задания..."}:std::vector<std::string>{"Add to archive...","Extract archive...","────────────────────────","Select by mask...","Unselect by mask...","Invert selection","Select all","Unselect all","────────────────────────","Create checksums...","Verify checksums...","Archive history...","Test archive","Find text in archive...","Background jobs..."};
+        return russian()?std::vector<std::string>{"Движок упаковки...","Цветовая схема...","Язык интерфейса...","Уровень сжатия...","Алгоритм контрольных сумм...","Подтверждение удаления...","О программе...","Сохранить настройки","Параметры ZPAQ..."}:std::vector<std::string>{"Packing engine...","Color scheme...","Interface language...","Compression level...","Checksum algorithm...","Delete confirmation...","About...","Save settings","ZPAQ options..."};
     };
     auto items=itemsFor(cat);
+    size_t menuTop=0;
     auto menuHotkey=[&](int c,size_t i)->std::string{if(c==1){static const char* k[]={"F3","","F5","F6","F7","F8","","F4","","F10"};return i<10?k[i]:"";}if(c==2){static const char* k[]={"F2","F4","","","","","","","","Alt+H","Alt+V"};return i<11?k[i]:"";}if(c==3){static const char* k[]={"","","","","","","","","","",""};return i<11?k[i]:"";}return "";};
     auto isSeparator=[&](size_t i){return i<items.size()&&!items[i].empty()&&items[i].find("──")!=std::string::npos;};
     bool redrawSurface=true;
@@ -1083,13 +1126,17 @@ static int topMenu(Panel& left,Panel& right,int active,int requestedCategory=-1)
             labelWidth=std::max(labelWidth,int(utf8Width(items[i])));
             shortcutWidth=std::max(shortcutWidth,int(utf8Width(menuHotkey(cat,i))));
         }
+        const size_t visible=std::min(items.size(),size_t(H-3));
+        menuTop=std::min(menuTop,items.size()-visible);
+        if(cur<menuTop)menuTop=cur;
+        if(cur>=menuTop+visible)menuTop=cur-visible+1;
         const int shortcuts=shortcutWidth?shortcutWidth+2:0;
         const int boxW=std::min(W,std::max(24,labelWidth+shortcuts+4));
         const int x=std::min(menuHeadings(W)[cat].x,W-boxW+1);
         const int textWidth=boxW-4-shortcuts;
         const char* base="\x1b[30;47m";
         auto paintMenuRow=[&](size_t i){
-            zfm::console::paint()<<ansiAt(3+int(i),x)<<base<<"│";
+            zfm::console::paint()<<ansiAt(3+int(i-menuTop),x)<<base<<"│";
             if(isSeparator(i))zfm::console::paint()<<repeatGlyph("─",boxW-2);
             else{
                 auto hk=menuHotkey(cat,i);
@@ -1105,8 +1152,8 @@ static int topMenu(Panel& left,Panel& right,int active,int requestedCategory=-1)
             drawDesktop(left,right,active,W,H,cat);
             auto rule=repeatGlyph("─",boxW-2);
             zfm::console::paint()<<ansiAt(2,x)<<base<<"┌"<<rule<<"┐";
-            for(size_t i=0;i<items.size();++i)paintMenuRow(i);
-            zfm::console::paint()<<ansiAt(3+int(items.size()),x)<<base<<"└"<<rule<<"┘\x1b[0m"<<std::flush;
+            for(size_t i=menuTop;i<menuTop+visible;++i)paintMenuRow(i);
+            zfm::console::paint()<<ansiAt(3+int(visible),x)<<base<<"└"<<rule<<"┘\x1b[0m"<<std::flush;
             redrawSurface=false;
         }
         size_t oldCur=cur;
@@ -1122,8 +1169,8 @@ static int topMenu(Panel& left,Panel& right,int active,int requestedCategory=-1)
                 if(hit>=0){cat=hit;items=itemsFor(cat);cur=0;redrawSurface=true;}
                 continue;
             }
-            if(mx<=x||mx>=x+boxW-1||my<3||my>=3+int(items.size()))continue;
-            size_t hit=size_t(my-3);
+            if(mx<=x||mx>=x+boxW-1||my<3||my>=3+int(visible))continue;
+            size_t hit=menuTop+size_t(my-3);
             if(isSeparator(hit))continue;
             cur=hit;c=13;
         }
@@ -1162,16 +1209,19 @@ static int topMenu(Panel& left,Panel& right,int active,int requestedCategory=-1)
                 else if(cur==6){for(auto& it:q.items)if(it.name!="..")it.marked=true;}
                 else if(cur==7){for(auto& it:q.items)it.marked=false;}
                 else if(cur==9)checksumDialog(left,right,active,false);
-                else if(cur==10)checksumDialog(left,right,active,true);
+                else if(cur==10)checksumDialog(left,right,active,true,true);
+                else if(cur==14)jobMenu(left,right);
+                else if(cur>=11)archiveCommand(q,int(cur));
             }
             else if(cat==3){
-                if(cur<8)configurationDialog(left,right,active,(int)cur);
+                if(cur<9)configurationDialog(left,right,active,(int)cur);
             }
             if(leave)return zfm::console::keyF10;
             if(!zfm::console::lastDialogCancelled())return 0;
             redrawSurface=true;
             continue;
         }
+        if(cur<menuTop || cur>=menuTop+visible){redrawSurface=true;continue;}
         if(cur!=oldCur){paintMenuRow(oldCur);paintMenuRow(cur);zfm::console::paint()<<"\x1b[0m"<<std::flush;}
     }
 }
@@ -1259,6 +1309,18 @@ static std::string selectionInfo(const Panel& p,size_t width){
     return padUtf8(label,width-right)+detail;
 }
 int main(int argc, char** argv) try {
+#ifdef _WIN32
+    int count=0;
+    auto wide=CommandLineToArgvW(GetCommandLineW(),&count);
+    if(!wide)return 2;
+    std::vector<std::string> strings;
+    std::vector<char*> args;
+    for(int i=0;i<count;++i)strings.push_back(fs::path(wide[i]).u8string());
+    LocalFree(wide);
+    for(auto& text:strings)args.push_back(text.data());
+    args.push_back(nullptr);
+    argv=args.data();argc=count;
+#endif
 #ifdef SIGXFSZ
     // Report EFBIG as a write failure so staged files can be discarded.
     std::signal(SIGXFSZ,SIG_IGN);
@@ -1270,20 +1332,57 @@ int main(int argc, char** argv) try {
         return 0;
     }
     loadSettings();
+    if(argc>2 && std::string(argv[1])!="--set")if(auto key=std::getenv("ZFM_PASSWORD"))zfm::archive::password(fs::u8path(argv[2]),key);
     if ((argc > 1 && std::string(argv[1]) == "--version") || std::getenv("ZPAQ_FM_VERSION") || std::getenv("ZPAQ_FM_SHOW_VERSION")) { std::cout << PRODUCT << " (" << SHORT_NAME << ") " << VERSION << "\n"; return 0; }
     try {
-        if (argc > 1 && std::string(argv[1]) == "--list" && argc > 2) { std::vector<std::string> n; if(!builtinList(argv[2],n)) return 2; for(auto& x:n) std::cout<<x<<"\n"; return 0; }
-        if (argc > 1 && std::string(argv[1]) == "--test" && argc > 2) { bool ok=zfm::archive::verify(argv[2]); std::cout<<(ok?"OK":"FAILED")<<"\n"; return ok?0:2; }
-        if (argc > 1 && std::string(argv[1]) == "--history" && argc > 2) { std::string h; bool ok=builtinHistory(argv[2],h); std::cout<<h; return ok?0:2; }
-        if (argc > 1 && std::string(argv[1]) == "--rollback" && argc > 4) return builtinExtractVersion(argv[2],argv[4],std::atoi(argv[3]))?0:2;
-        if (argc > 1 && std::string(argv[1]) == "--repair" && argc > 2) { std::vector<std::string> n; return builtinList(argv[2],n)?0:2; }
-        if (argc > 1 && std::string(argv[1]) == "--hash" && argc > 2) { std::cout<<"SHA1 "<<hashFile(argv[2],false)<<"\nSHA256 "<<hashFile(argv[2],true)<<"\n"; return 0; }
-        if (argc > 1 && std::string(argv[1]) == "--checksum-create" && argc > 4) { std::vector<fs::path> roots;for(int i=4;i<argc;++i)roots.emplace_back(argv[i]);return createChecksums(roots,argv[3],argv[2],true,false,false)?0:2; }
-        if (argc > 1 && std::string(argv[1]) == "--checksum-verify" && argc > 2) { bool passed=false;std::cout<<verifyChecksums(argv[2],&passed);return passed?0:2; }
+        if (argc > 1 && std::string(argv[1]) == "--list" && argc > 2) { std::vector<std::string> n; if(!builtinList(fs::u8path(argv[2]),n)) return 2; for(auto& x:n) std::cout<<x<<"\n"; return 0; }
+        if (argc > 1 && std::string(argv[1]) == "--test" && argc > 2) { bool ok=zfm::archive::verify(fs::u8path(argv[2])); std::cout<<(ok?"OK":"FAILED")<<"\n"; return ok?0:2; }
+        if (argc > 1 && std::string(argv[1]) == "--history" && argc > 2) { std::string h; bool ok=builtinHistory(fs::u8path(argv[2]),h); std::cout<<h; return ok?0:2; }
+        if (argc > 1 && std::string(argv[1]) == "--rollback" && argc > 4) return builtinExtractVersion(fs::u8path(argv[2]),fs::u8path(argv[4]),std::atoi(argv[3]))?0:2;
+        if (argc > 1 && std::string(argv[1]) == "--repair" && argc > 2) { std::vector<std::string> n; return builtinList(fs::u8path(argv[2]),n)?0:2; }
+        if (argc > 1 && std::string(argv[1]) == "--hash" && argc > 2) { std::cout<<"SHA1 "<<checksumFile(fs::u8path(argv[2]),"SHA1")<<"\nSHA256 "<<checksumFile(fs::u8path(argv[2]),"SHA256")<<"\n"; return 0; }
+        if (argc > 1 && std::string(argv[1]) == "--checksum-create" && argc > 4) { std::vector<fs::path> roots;for(int i=4;i<argc;++i)roots.emplace_back(fs::u8path(argv[i]));return createChecksums(roots,fs::u8path(argv[3]),argv[2],true,false,false)?0:2; }
+        if (argc > 1 && std::string(argv[1]) == "--checksum-verify" && argc > 2) { bool passed=false;std::cout<<verifyChecksums(fs::u8path(argv[2]),&passed);return passed?0:2; }
         if (argc > 1 && std::string(argv[1]) == "--capabilities") { std::cout<<capabilities(); return 0; }
-        if (argc > 1 && std::string(argv[1]) == "--extract" && argc > 3) return builtinExtract(argv[2],argv[3])?0:2;
-        if (argc > 1 && std::string(argv[1]) == "--add" && argc > 3) return builtinAdd(argv[2],argv[3])?0:2;
-        if (argc > 1 && std::string(argv[1]) == "--set" && argc > 2) { std::string v=argv[2]; auto p=v.find('='); if(p==std::string::npos)return 2; if(v.substr(0,p)=="language")gSettings.lang=v.substr(p+1); else if(v.substr(0,p)=="theme")gSettings.theme=v.substr(p+1); else return 2; saveSettings(); return 0; }
+        if (argc > 1 && std::string(argv[1]) == "--extract" && argc > 3) return builtinExtract(fs::u8path(argv[2]),fs::u8path(argv[3]))?0:2;
+        if(argc>3 && std::string(argv[1])=="--add"){
+            auto archive=fs::u8path(argv[2]);
+            if(argc==4)return builtinAdd(archive,fs::u8path(argv[3]))?0:2;
+            if(enabled("Encrypt") && !fs::exists(archive) && !zfm::archive::hasPassword(archive))return 2;
+            std::vector<fs::path> paths;
+            for(int i=3;i<argc;++i)paths.push_back(fs::u8path(argv[i]));
+            zfm::archive::Stats stats;
+            return zfm::archive::pack(archive,collectSources(archive,paths),configuredLevel(),stats)?0:2;
+        }
+        if(argc==3 && std::string(argv[1])=="--import-wcx"){
+            auto profile=fs::u8path(argv[2]);
+            if(!fs::is_regular_file(profile))return 2;
+            readIni(profile,true);applyOptions();saveSettings();return 0;
+        }
+        if(argc>2 && std::string(argv[1])=="--set"){
+            for(int i=2;i<argc;++i){
+                std::string arg=argv[i];auto p=arg.find('=');
+                if(p==std::string::npos)return 2;
+                auto key=arg.substr(0,p),v=arg.substr(p+1);
+                if(key=="language" && (v=="ru"||v=="en"))gSettings.lang=v;
+                else if(key=="theme")gSettings.theme=v;
+                else if(key=="engine" && (v=="classic" || v=="franz"))gSettings.engine=v;
+                else if(key=="CompressionLevel" && v.size()==1 && v[0]>='0' && v[0]<='6')gSettings.plugin[key]=v;
+                else if(!importOption(key,v))return 2;
+            }
+            applyOptions();saveSettings();return 0;
+        }
+        if(argc==4 && std::string(argv[1])=="--search"){
+            if(!enabled("SupportTextSearch"))return 2;
+            for(auto& n:zfm::archive::search(fs::u8path(argv[2]),argv[3]))std::cout<<n<<'\n';
+            return 0;
+        }
+        if(argc>=4 && std::string(argv[1])=="--delete")
+            return zfm::archive::removeEntries(fs::u8path(argv[2]),std::vector<std::string>(argv+3,argv+argc))?0:2;
+        if(argc==4 && std::string(argv[1])=="--restore"){
+            int v=std::stoi(argv[3]);zfm::archive::Stats stats;
+            return v>0 && zfm::archive::pack(fs::u8path(argv[2]),{},configuredLevel(),stats,{},v)?0:2;
+        }
     } catch (const std::exception& e) { std::cerr<<"ZPAQ-fm: "<<e.what()<<"\n"; return 2; }
     Panel p[2];
     p[0].cwd=p[1].cwd=fs::current_path();
@@ -1291,6 +1390,7 @@ int main(int argc, char** argv) try {
     loadPanelSort(p[0],"Left");loadPanelSort(p[1],"Right");
     scan(p[0]); scan(p[1]);
     initConsole();
+    zfm::console::setProgressDesktop([&](int w,int h){drawDesktop(p[0],p[1],a,w,h,-1);});
     int pendingAction=0;
     std::string lastTitle;
     for(;;){
@@ -1307,7 +1407,11 @@ int main(int argc, char** argv) try {
         drawDesktop(p[0],p[1],a,W,H);
         zfm::console::paint()<<std::flush;
         try {
-        int c=pendingAction?std::exchange(pendingAction,0):key();
+        if(!jobs.empty()){
+            auto count=jobs.size();finishJobs(p[0],p[1]);if(count!=jobs.size())continue;
+        }
+        int c=pendingAction?std::exchange(pendingAction,0):(jobs.empty()?key():zfm::console::idleKey());
+        if(c=='b' || c=='B'){jobMenu(p[0],p[1]);continue;}
         if(c==27 || c>=zfm::console::keyResize)continue;
         if(c>='1' && c<='9')c=zfm::console::keyF1+c-'1';
         else if(c=='0')c=zfm::console::keyF10;
@@ -1339,6 +1443,10 @@ int main(int argc, char** argv) try {
             }
         }
         Panel& q=p[a],&o=p[1-a];
+        if(c==zfm::console::keyAltH || c==zfm::console::keyAltV){
+            checksumDialog(p[0],p[1],a,c==zfm::console::keyAltV);
+            continue;
+        }
         if(c==zfm::console::keyAltF1){a=0;selectPanelPath(p[0]);continue;}
         if(c==zfm::console::keyAltF2){a=1;selectPanelPath(p[1]);continue;}
         if(c==zfm::console::keyInsert){if(q.cursor<q.items.size()&&q.items[q.cursor].name!="..")q.items[q.cursor].marked=!q.items[q.cursor].marked;if(q.cursor+1<q.items.size())++q.cursor;continue;}
@@ -1355,11 +1463,11 @@ int main(int argc, char** argv) try {
         else if(c==1000+'G') q.cursor=0;
         else if(c==1000+'O' && !q.items.empty()) q.cursor=q.items.size()-1;
         else if(c=='\t') a=1-a;
-        else if(c==8 && q.archive) { if(!q.archivePrefix.empty()){auto pos=q.archivePrefix.find_last_of('/',q.archivePrefix.size()-2);q.archivePrefix=pos==std::string::npos?std::string{}:q.archivePrefix.substr(0,pos+1);scan(q);}else{fs::path oldArchive=q.archivePath.filename();q.archive=false;q.cwd=q.archivePath.parent_path();q.archivePath.clear();scan(q);for(size_t i=0;i<q.items.size();++i)if(q.items[i].name==pathText(oldArchive)){q.cursor=i;break;}} }
+        else if(c==8 && q.archive) { if(!q.archivePrefix.empty()){auto pos=q.archivePrefix.find_last_of('/',q.archivePrefix.size()-2);q.archivePrefix=pos==std::string::npos?std::string{}:q.archivePrefix.substr(0,pos+1);scan(q);}else{fs::path oldArchive=q.archivePath.filename();if(!enabled("RememberPassword") && (!o.archive || o.archivePath!=q.archivePath))zfm::archive::forget(q.archivePath);q.archive=false;q.cwd=q.archivePath.parent_path();q.archivePath.clear();scan(q);for(size_t i=0;i<q.items.size();++i)if(q.items[i].name==pathText(oldArchive)){q.cursor=i;break;}} }
         else if(c==' ') { if(q.cursor<q.items.size() && q.items[q.cursor].name!="..")q.items[q.cursor].marked=!q.items[q.cursor].marked; }
-        else if(c==13 && q.cursor<q.items.size()) { auto n=q.items[q.cursor]; if(!q.archive&&!n.dir&&isChecksumName(n.name)){checksumDialog(p[0],p[1],a,true);} else if(q.archive&&n.name==".."){if(!q.archivePrefix.empty()){auto pos=q.archivePrefix.find_last_of('/',q.archivePrefix.size()-2);q.archivePrefix=pos==std::string::npos?std::string{}:q.archivePrefix.substr(0,pos+1);scan(q);}else{fs::path oldArchive=q.archivePath.filename();q.archive=false;q.cwd=q.archivePath.parent_path();q.archivePath.clear();scan(q);for(size_t i=0;i<q.items.size();++i)if(q.items[i].name==pathText(oldArchive)){q.cursor=i;break;}}} else if(q.archive&&n.dir){q.archivePrefix+=n.name+"/";scan(q);} else if(!q.archive&&n.dir){if(n.name==".."){fs::path oldDir=q.cwd.filename();q.cwd=q.cwd.parent_path();scan(q);for(size_t i=0;i<q.items.size();++i)if(q.items[i].name==pathText(oldDir)){q.cursor=i;break;}}else{q.cwd/=fs::u8path(n.name);scan(q);}} else if(!q.archive&&isArchiveName(n.name)){q.archive=true;q.archivePath=q.cwd/fs::u8path(n.name);q.cwd=q.archivePath;q.archivePrefix.clear();scan(q);} }
-        else if(c==zfm::console::keyF1) help(); else if(c=='a'||c=='A') about(); else if(c==1000+60) addArchive(p[0],p[1],a);
-        else if(c==1000+61) { if(q.archive)zfm::console::viewer(russian()?"Информация об архиве":"Archive information",zfm::archive::describe(q.archivePath),themePanel());else {auto m=marked(q);if(!m.empty()&&!q.items[q.cursor].dir)viewFile(q.cwd/fs::u8path(m[0]));} }
+        else if(c==13 && q.cursor<q.items.size()) { auto n=q.items[q.cursor]; if(!q.archive&&!n.dir&&isChecksumName(n.name)){checksumDialog(p[0],p[1],a,true);} else if(q.archive&&n.name==".."){if(!q.archivePrefix.empty()){auto pos=q.archivePrefix.find_last_of('/',q.archivePrefix.size()-2);q.archivePrefix=pos==std::string::npos?std::string{}:q.archivePrefix.substr(0,pos+1);scan(q);}else{fs::path oldArchive=q.archivePath.filename();if(!enabled("RememberPassword") && (!o.archive || o.archivePath!=q.archivePath))zfm::archive::forget(q.archivePath);q.archive=false;q.cwd=q.archivePath.parent_path();q.archivePath.clear();scan(q);for(size_t i=0;i<q.items.size();++i)if(q.items[i].name==pathText(oldArchive)){q.cursor=i;break;}}} else if(q.archive&&n.dir){auto child=q;child.archivePrefix+=n.name+"/";scan(child);q=std::move(child);} else if(!q.archive&&n.dir){if(n.name==".."){fs::path oldDir=q.cwd.filename();q.cwd=q.cwd.parent_path();scan(q);for(size_t i=0;i<q.items.size();++i)if(q.items[i].name==pathText(oldDir)){q.cursor=i;break;}}else{q.cwd/=fs::u8path(n.name);scan(q);}} else if(!q.archive&&isArchiveName(n.name)){openArchive(q,n.name);} }
+        else if(c==zfm::console::keyF1) help(p[0],p[1],a); else if(c=='a'||c=='A') about(); else if(c==1000+60) addArchive(p[0],p[1],a);
+        else if(c==1000+61)viewEntry(q);
         else if(c==1000+62) { unpackSelection(q,o); }
         else if(c==1000+63) { auto m=marked(q); if(q.archive)extractPanel(q,o,true);else if(!m.empty())transfer(q,o,m,false); }
         else if(c==1000+64) { auto m=marked(q); if(!q.archive&&!m.empty())transfer(q,o,m,true); }
@@ -1367,7 +1475,14 @@ int main(int argc, char** argv) try {
             bool leave=false;
             menuFileAction(p[0],p[1],a,c==1000+65?4:5,leave);
         }
-        else if(c==1000+67) {pendingAction=topMenu(p[0],p[1],a);} else if(c==1000+68) {restoreConsole();break;}
+        else if(c==1000+67) {pendingAction=topMenu(p[0],p[1],a);} else if(c==1000+68) {
+            if(!jobs.empty()){
+                if(!confirmDialog(russian()?"Выход":"Exit",russian()?"Отменить фоновые задания и выйти?":"Cancel background jobs and exit?"))continue;
+                for(auto& job:jobs)job->cancel=true;
+                jobs.clear();
+            }
+            restoreConsole();break;
+        }
         } catch(const std::exception& e) {
 
             errorMsg(russian()?"Ошибка операции":"Operation error",e.what());

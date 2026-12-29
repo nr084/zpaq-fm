@@ -43,7 +43,7 @@ if ($Platform -eq 'All') {
     }
     & "$appleBin/llvm-lipo.exe" -create "$tools/mac-x86_64" "$tools/mac-arm64" -output "$stage/zfm"
     if ($LASTEXITCODE) { throw 'Universal merge failed' }
-    'Z-PAQ File Manager (ZPAQ-fm) 1.0. Copy zfm to a writable directory. In Terminal run ./zfm.' | Set-Content "$stage/README.txt" -Encoding ASCII
+    'Z-PAQ File Manager (ZPAQ-fm) 1.1. Copy zfm to a writable directory. In Terminal run ./zfm.' | Set-Content "$stage/README.txt" -Encoding ASCII
     $out = New-Item "$dist/macos-universal" -ItemType Directory -Force
     $image = "$tools/$($stage.Name).dmg"
     # Windows files lack POSIX execute bits. Supply the Darwin mode for zfm.

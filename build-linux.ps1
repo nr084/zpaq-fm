@@ -13,7 +13,7 @@ foreach ($pair in @(@('x86_64','amd64'),@('aarch64','arm64'))) {
     $binary = "$tools/zfm-linux-$arch"
     $jitFlags = @()
     if ($cpu -in "aarch64","arm64") { $jitFlags += "-DNOJIT" }
-    & $driver @common @jitFlags "--target=$target" "--sysroot=$sysroot" "--gcc-install-dir=$($gcc.FullName)" "-fuse-ld=$linker" -s -static -pthread -nostdinc++ -isystem $headers -isystem "$headers/$target" "-L$sysroot/lib" @sourceFiles -o $binary
+    & $driver @common @jitFlags "--target=$target" "--sysroot=$sysroot" "--gcc-install-dir=$($gcc.FullName)" "-fuse-ld=$linker" "-Wl,-z,stack-size=2097152" -s -static -pthread -nostdinc++ -isystem $headers -isystem "$headers/$target" "-L$sysroot/lib" @sourceFiles -o $binary
     if ($LASTEXITCODE) { throw "Linux $arch compilation failed" }
     $config = "$tools/nfpm-$arch.yaml"
     @"

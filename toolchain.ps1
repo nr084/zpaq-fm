@@ -1,7 +1,9 @@
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $tools = Join-Path $root '.tools'
-$dist = Join-Path $root 'dists'
+$releaseVersion=(Get-Content "$root/VERSION.txt" -Raw).Trim()
+if($releaseVersion -notmatch '^[0-9]+(\.[0-9]+)+$'){throw 'Invalid VERSION.txt'}
+$dist = Join-Path $root "dists/$releaseVersion"
 $sourceFiles = @('src/zpaqfm.cpp','src/console_gui.cpp','src/archive_engine.cpp','vendor/zpaq/libzpaq.cpp') |
     ForEach-Object { (Resolve-Path (Join-Path $root $_)).Path }
 

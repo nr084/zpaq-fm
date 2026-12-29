@@ -9,7 +9,7 @@ function read(path,patches){
         if(id==='0'){cells=Array(30*width).fill('');x=y=0;fg=39;bg=49;bold=false;}
         const written=new Set();
         if(patches){
-            assert(!raw.includes('\x1b[2J'));
+            if(!raw.includes('\x1b[?25h'))assert(!raw.includes('\x1b[2J'));
             if(id!=='14')assert(!raw.includes('\x1b[?25h'));
             if(id!=='0')assert(!raw.includes('\x1b]0;'));
         }

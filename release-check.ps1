@@ -22,7 +22,7 @@ $errors=@()
 if(-not (Get-Content "$PSScriptRoot/BUILD-METADATA.txt" | Where-Object { $_ -eq 'LLVM API verified' })){
     throw 'Release requires a verified stable LLVM version'
 }
-foreach($note in Get-ChildItem (Join-Path $PSScriptRoot 'dists') -Recurse -Filter 'BUILD-NOTE.txt' -File -ErrorAction SilentlyContinue){$errors+="Forbidden release file $($note.FullName)"}
+foreach($note in Get-ChildItem (Join-Path $PSScriptRoot "dists/$version") -Recurse -Filter 'BUILD-NOTE.txt' -File -ErrorAction SilentlyContinue){$errors+="Forbidden release file $($note.FullName)"}
 foreach($asset in 'assets/zfm-icon.png','assets/zfm-icon.ico','assets/zfm.rc') {
     $assetPath=Join-Path $PSScriptRoot $asset
     if(!(Test-Path -LiteralPath $assetPath -PathType Leaf)){$errors+="Missing $asset"}
@@ -34,7 +34,7 @@ foreach($doc in 'NOTICE.txt','GUIDE.ru.txt','GUIDE.en.txt') {
     if($bytes.Length -ge 3 -and $bytes[0]-eq 0xEF -and $bytes[1]-eq 0xBB -and $bytes[2]-eq 0xBF) { $errors+="$doc has UTF-8 BOM" }
 }
 foreach($name in $targets.Keys){
-    $path=Join-Path $PSScriptRoot "dists/$name"
+    $path=Join-Path $PSScriptRoot "dists/$version/$name"
     if(!(Test-Path -LiteralPath $path -PathType Leaf)){$errors+="Missing $name";continue}
     $file=Get-Item -LiteralPath $path
     $stream=$file.OpenRead()
@@ -64,7 +64,7 @@ Write-Output 'Distribution names, PE architectures, file signatures and timestam
 
 # Inspect the actual payloads, including RPM, rather than relying on the container magic.
 foreach ($package in $targets.Keys | Where-Object { $_ -match '\.(rpm|deb)$' }) {
-    $packagePath = Join-Path $PSScriptRoot "dists/$package"
+    $packagePath = Join-Path $PSScriptRoot "dists/$version/$package"
     $arch = if ($package -match 'arm64') { 'arm64' } else { 'amd64' }
     $expectedMachine = if ($arch -eq 'arm64') { 183 } else { 62 }
     $destination = New-Item "$PSScriptRoot/.tools/verify-$([guid]::NewGuid())" -ItemType Directory

@@ -1,0 +1,26 @@
+const fs=require('fs'),p=require('path'),c=require('crypto'),cp=require('child_process'),assert=require('assert/strict')
+const exe=p.resolve(process.argv[2])
+process.chdir(fs.mkdtempSync(p.join(process.cwd(),'mask-')))
+const file='en-us_windows_11_business_editions_version_26h1_updated_dec_2026_arm64_dvd_65e2304e.iso'
+const abc=c.createHash('sha1').update('abc').digest('hex')
+fs.writeFileSync(file,'abc')
+fs.writeFileSync('1.sha',abc+' *'+file)
+fs.writeFileSync('2.SHA','\ufeff'+abc.toUpperCase()+'  '+file+'\r\n')
+fs.writeFileSync('3.sha',Buffer.alloc(2097153))
+fs.writeFileSync('4.sha','not a list')
+fs.writeFileSync('5.sfv',file+' 352441C2\n')
+fs.writeFileSync('6.crc','352441c2  *'+file)
+fs.writeFileSync('bad.sha','0'.repeat(40)+' *'+file)
+fs.writeFileSync('skip.md5','ignore')
+function verify(spec,code,summary){
+ const r=cp.spawnSync(exe,['--checksum-verify',spec],{encoding:'utf8',windowsHide:true})
+ assert.equal(r.status,code,r.stderr+r.stdout)
+ assert(r.stdout.includes(summary),r.stdout)
+ return r.stdout
+}
+verify('1.sha',0,'OK=1 BAD=0 MISSING=0 ERROR=0')
+let result=verify('*.sha;*.sfv;*.crc',2,'OK=4 BAD=1 MISSING=0 ERROR=2')
+assert(result.includes('Actual   '+abc) && result.includes('not a checksum file: 3.sha') && result.includes('not a checksum file: 4.sha'))
+verify('?.SFV',0,'OK=1')
+verify('*.sha512',2,'MISSING=1')
+console.log('PASS .sha, BOM, no newline, SFV, CRC, wildcard union, 2 MiB limit, BAD and invalid files')

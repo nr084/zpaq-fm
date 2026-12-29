@@ -24,6 +24,8 @@ int main() {
     };
     check("\033", {27});
     check("\033\033", {27,27});
+    check("\033h\033V\033H\033v",{keyAltH,keyAltV,keyAltH,keyAltV},80,true);
+    check("\033h",{27,'h'},80);
     check("\033x", {27,'x'});
     check("\033\033[A", {27,keyUp});
     check("\033[A", {keyUp}, 30);

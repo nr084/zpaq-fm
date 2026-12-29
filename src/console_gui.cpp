@@ -1,13 +1,17 @@
 #include "console_gui.h"
 #include "screen_buffer.h"
+#include "transfer_rate.h"
 
 #include <algorithm>
 #include <cstdlib>
 #include <chrono>
-#include <atomic>
+#include <cstdio>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
+#include <future>
+#include <atomic>
+#include <sstream>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -45,11 +49,11 @@ static void syncScreenBuffer(){
         COORD size{cols,rows}; SetConsoleScreenBufferSize(out,size);
     }
 }
-static DWORD oldInputMode = 0;
+static DWORD oldInputMode = 0,activeInputMode=0;
 static bool inputChanged = false;
 #else
 static bool posixMouse = false;
-static termios posixOld{};
+static termios posixOld{},posixActive{};
 static bool posixRaw = false;
 static TerminalInput terminalInput;
 
@@ -121,7 +125,7 @@ void initialize() {
         DWORD next = (oldInputMode | ENABLE_EXTENDED_FLAGS | ENABLE_MOUSE_INPUT |
                       ENABLE_WINDOW_INPUT) & ~(ENABLE_QUICK_EDIT_MODE | ENABLE_LINE_INPUT |
                                                ENABLE_ECHO_INPUT);
-        if (SetConsoleMode(inputHandle, next)) inputChanged = true;
+        if (SetConsoleMode(inputHandle, next)){inputChanged=true;activeInputMode=next;}
     }
 #else
     terminalInput = TerminalInput(std::getenv("SSH_TTY") || std::getenv("SSH_CONNECTION") ||
@@ -129,7 +133,8 @@ void initialize() {
     if (tcgetattr(STDIN_FILENO, &posixOld) != 0)
         throw std::runtime_error("Interactive terminal required. For SSH use ssh -t host zfm");
     {
-        termios raw = posixOld;
+        posixActive=posixOld;
+        auto& raw=posixActive;
         // Handle control keys in the UI. Do not let Ctrl+S stop output or
         // Ctrl+C, Ctrl+\ and Ctrl+Z terminate/suspend the terminal session.
         raw.c_lflag &= ~(ICANON | ECHO | ISIG | IEXTEN);
@@ -146,13 +151,16 @@ void initialize() {
 }
 
 void restore() {
+    std::cout.clear();
+    paint().clear();
 #ifdef _WIN32
-    std::cout<<"\x1b[0m\x1b[?25h"<<std::flush;
+    if(inputChanged)std::cout<<"\x1b[?2026l\x1b[0m\x1b[2J\x1b[H\x1b[?25h"<<std::flush;
     if (inputChanged && inputHandle != INVALID_HANDLE_VALUE)
         SetConsoleMode(inputHandle, oldInputMode);
 #else
     if(posixRaw)tcsetattr(STDIN_FILENO,TCSANOW,&posixOld);
-    if (posixMouse) std::cout << "\x1b[?1000l\x1b[?1006l\x1b[0m\x1b[?25h" << std::flush;
+    if(posixMouse)std::cout<<"\x1b[?2026l\x1b[?1000l\x1b[?1006l\x1b[0m\x1b[2J\x1b[H\x1b[?25h"<<std::flush;
+    posixRaw=posixMouse=false;
 #endif
 }
 
@@ -181,9 +189,8 @@ static constexpr const char* dialogBackground = "\x1b[47;30m";
 
 // The two corners, two spaces and at least one rule on each side are reserved.
 // For odd free widths the extra cell belongs to the right rule.
-static std::string dialogHeading(int width,const std::string& title,
-                                 const std::string& fill=dialogBackground,
-                                 bool error=false,bool divider=false){
+static std::string framedHeading(int width,const std::string& title,const std::string& fill,
+                                 bool error,const char* left,const char* right){
     const int limit=std::max(1,width-6);
     auto label=title;
     if(textWidth(label)>size_t(limit))
@@ -191,8 +198,14 @@ static std::string dialogHeading(int width,const std::string& title,
     if(!label.empty())label=" "+label+" ";
     const int free=width-2-int(textWidth(label));
     const auto frame="\x1b[0m"+fill+(error?"\x1b[1;97m":"\x1b[90m");
-    return frame+(divider?"├":"┌")+rule(free/2)+(error?"\x1b[97m":"\x1b[34m")
-           +label+frame+rule(free-free/2)+(divider?"┤":"┐")+"\x1b[0m";
+    return frame+left+rule(free/2)+(error?"\x1b[97m":"\x1b[34m")
+           +label+frame+rule(free-free/2)+right+"\x1b[0m";
+}
+
+static std::string dialogHeading(int width,const std::string& title,
+                                 const std::string& fill=dialogBackground,
+                                 bool error=false,bool divider=false){
+    return framedHeading(width,title,fill,error,divider?"├":"┌",divider?"┤":"┐");
 }
 
 void message(const std::string& title, const std::string& text,
@@ -231,6 +244,260 @@ void message(const std::string& title, const std::string& text,
     } while(readKey()==keyResize);
 }
 
+static int readEvent(int timeout=-1);
+namespace { static std::string volume(std::uint64_t); }
+void checksumMonitor(const std::string &request, bool ru, const CheckJob &job) {
+    beginModal();
+    using S = CheckState;
+    struct Line {
+        std::string status, text, type;
+        int color;
+    };
+    std::vector<Line> lines;
+    std::vector<size_t> problems;
+    std::mutex lock;
+    std::vector<CheckEvent> pending;
+    std::atomic<bool> stop{false};
+    std::atomic<uint64_t> bytes{0}, work{0};
+    bool started = false, finished = false, filtered = false, follow = true;
+    std::string current, algorithm, types;
+    std::vector<std::string> algorithms;
+    size_t planned = 0, invalid = 0, oversized = 0;
+    size_t top = 0, ok = 0, bad = 0, missing = 0, errors = 0, lists = 0, offset = 0;
+    uint64_t size = 0;
+    unsigned frame = 0;
+    TransferRate rate;
+    auto safe = [](std::string s) {
+        for (char &c : s)
+            if ((unsigned char)c < 32 || c == 127)
+                c = ' ';
+        return s;
+    };
+    auto append = [&](std::string status, std::string text, int color, bool issue, std::string type = {}) {
+        if (issue)
+            problems.push_back(lines.size());
+        lines.push_back({std::move(status), safe(std::move(text)), std::move(type), color});
+    };
+    auto receive = [&](const CheckEvent &e) {
+        if (e.state != S::Invalid && !e.algorithm.empty() &&
+            std::find(algorithms.begin(), algorithms.end(), e.algorithm) == algorithms.end()) {
+            algorithms.push_back(e.algorithm);
+            if (!types.empty()) types += ", ";
+            types += e.algorithm;
+        }
+        switch (e.state) {
+        case S::List:
+            planned = e.total;
+            ++lists;
+            append("#" + std::to_string(lists), e.name, 96, false);
+            break;
+        case S::Reading:
+            current = safe(e.name);
+            algorithm = e.algorithm;
+            size = e.total;
+            break;
+        case S::Match:
+            ++ok;
+            append("OK", e.name, 92, false, e.algorithm);
+            break;
+        case S::Mismatch:
+            ++bad;
+            append("BAD", e.name, 91, true, e.algorithm);
+            append(ru ? "Список" : "Expected", e.expected, 93, true);
+            append(ru ? "Файл" : "Actual", e.actual, 93, true);
+            break;
+        case S::Missing:
+            ++missing;
+            append("MISSING", e.name, 93, true, e.algorithm);
+            break;
+        case S::Invalid:
+            if (e.algorithm.empty()) {
+                ++invalid;
+                append("SKIP", (ru ? "Нет контрольных сумм · " : "No checksums · ") + e.name, 93, true);
+            } else {
+                ++oversized;
+                append("SKIP", (ru ? "Больше 2 МиБ · " : "Over 2 MiB · ") + e.name, 93, true);
+            }
+            break;
+        case S::Error:
+            ++errors;
+            append("ERROR", e.name, 91, true, e.algorithm);
+            break;
+        default:
+            break;
+        }
+        if (e.state != S::Reading)
+            current.clear();
+    };
+    auto sink = [&](const CheckEvent &e) {
+        if (stop)
+            return false;
+        if (e.state == S::Progress) {
+            if (e.total) {
+                auto old = bytes.exchange(e.bytes);
+                if (old <= e.bytes)
+                    work += e.bytes - old;
+            }
+            return true;
+        }
+        if (e.state == S::Reading)
+            bytes = 0;
+        std::lock_guard<std::mutex> guard(lock);
+        pending.push_back(e);
+        return true;
+    };
+    std::future<void> worker;
+    struct StopOnExit {
+        std::atomic<bool> &flag;
+        ~StopOnExit() { flag = true; }
+    } guard{stop};
+    for (;;) {
+        if (started && !finished &&
+            worker.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
+            try {
+                worker.get();
+            } catch (const std::exception &e) {
+                sink({S::Error, e.what()});
+            }
+            finished = true;
+        }
+        std::vector<CheckEvent> updates;
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            updates.swap(pending);
+        }
+        for (auto &e : updates)
+            receive(e);
+        if (finished)
+            current.clear();
+        const auto [width, height] = terminalSize();
+        const int w = width - 2, h = height - 2, inner = w - 4;
+        const bool compact = inner < 82;
+        const int first = compact ? 8 : 6;
+        const size_t page = std::max(1, h - first - 4);
+        const auto active = !finished && !filtered && !current.empty();
+        const size_t count = filtered ? problems.size() : lines.size() + active;
+        const size_t last = count > page ? count - page : 0;
+        top = follow ? last : std::min(top, last);
+        auto at = [](int row) { return "\x1b[" + std::to_string(row + 2) + ";2H"; };
+        auto style = [](int fg) { return "\x1b[0;40;" + std::to_string(fg) + "m"; };
+        const auto border = style(96);
+        auto row = [&](int y, std::string tag, std::string text, int color) {
+            paint() << at(y) << border << "│ " << style(color) << tag
+                    << pad(trimWidth(text, inner - textWidth(tag), false), inner - textWidth(tag)) << border
+                    << " │";
+        };
+        auto divider = [&](int y) { paint() << at(y) << border << "├" << rule(w - 2) << "┤"; };
+        const auto title = ru ? "Проверка контрольных сумм" : "Checksum verification";
+        const std::string label = " " + std::string(title) + " ";
+        const int left = (w - 2 - int(textWidth(label))) / 2;
+        paint() << at(0) << border << "┌" << rule(left) << style(97) << label << border
+                << rule(w - 2 - left - textWidth(label)) << "┐";
+        const auto total = std::max(planned, lists);
+        const auto checked = ok + bad;
+        const auto skipped = invalid + oversized + missing + errors;
+        const auto number = [](size_t n) { return std::to_string(n); };
+        const auto scope = (ru ? "Списков: " : "Lists: ") +
+            (total ? number(lists) + "/" + number(total) : finished ? "0" : "…") +
+            (request.empty() ? "" : "  ·  " + safe(request));
+        row(1, "", scope, 97);
+        row(2, "", (ru ? "Тип: " : "Type: ") + (types.empty() ? std::string("—") : types), 96);
+        const auto verified = (ru ? "Проверено: " : "Checked: ") + number(checked) +
+                              (ru ? "   Успешно: " : "   Passed: ") + number(ok);
+        const auto failed = (ru ? "Не совпало: " : "Mismatched: ") + number(bad);
+        const auto omitted = (ru ? "Не проверено: " : "Not checked: ") + number(skipped);
+        row(3, "", verified + (compact ? "" : "   " + failed), bad ? 91 : checked ? 92 : 97);
+        if (compact) row(4, "", failed + "  " + omitted, bad ? 91 : skipped ? 93 : 97);
+        const auto noSums = (ru ? "Без сумм: " : "No sums: ") + number(invalid) +
+                            (ru ? "  >2 МиБ: " : "  >2 MiB: ") + number(oversized);
+        const auto issues = (ru ? "Нет файла: " : "Missing: ") + number(missing) +
+                            (ru ? "  Ошибки: " : "  Errors: ") + number(errors);
+        if (compact) {
+            row(5, "", noSums, invalid || oversized ? 93 : 37);
+            row(6, "", issues, missing || errors ? 93 : 37);
+        } else {
+            row(4, "", omitted + "   " + noSums + "   " + issues, skipped ? 93 : 37);
+        }
+        divider(first - 1);
+        auto tag = [](const std::string &status, const std::string &type) {
+            return pad(status, 9) + (type.empty() ? "" : pad(type, 10));
+        };
+        for (size_t i = 0; i < page; ++i) {
+            if (active && top + i == lines.size()) {
+                const auto percent = size ? int(100.0 * std::min(bytes.load(), size) / size) : 0;
+                row(first + i, tag(std::string(1, "|/-\\"[frame % 4]) + " " + std::to_string(percent) + "%", algorithm),
+                    current, frame % 2 ? 96 : 92);
+                continue;
+            }
+            if (top + i >= count) {
+                row(first + i, "", "", 37);
+                continue;
+            }
+            const auto &item = lines[filtered ? problems[top + i] : top + i];
+            const auto prefix = tag(item.status, item.type);
+            const size_t available = inner - textWidth(prefix);
+            auto text = item.text;
+            if (offset && textWidth(text) > available) {
+                const auto skip = std::min(offset, textWidth(text) - available + 1);
+                size_t start = 0;
+                for (size_t j = 0; j < skip; ++j) {
+                    ++start;
+                    while (start < text.size() && (text[start] & 0xc0) == 0x80)
+                        ++start;
+                }
+                text = "…" + text.substr(start);
+            }
+            row(first + i, prefix, text, item.color);
+        }
+        divider(h - 4);
+        const std::string spin(1, "|/-\\"[frame++ % 4]);
+        if (finished) {
+            const auto result = stop ? (ru ? "Остановлено" : "Stopped")
+                : bad || skipped ? (ru ? "Завершено с замечаниями" : "Completed with issues")
+                : (ru ? "Проверка завершена" : "Verification complete");
+            row(h - 3, "", result, stop || bad || skipped ? 93 : 92);
+        } else {
+            const auto n = std::min(size, bytes.load());
+            const int percent = size ? int(100.0 * n / size) : 0;
+            const std::string tail =
+                current.empty() ? ""
+                                : std::to_string(percent) + "%  " + speedText(rate.sample(work.load()), ru);
+            const auto available = inner - 3 - int(textWidth(tail));
+            const auto item = current.empty() ? (ru ? "Чтение списка…" : "Reading list…")
+                                              : algorithm + "  " + volume(n) + " / " + volume(size);
+            row(h - 3, spin + " ", pad(trimWidth(item, available, false), available) + " " + tail,
+                frame % 2 ? 96 : 92);
+        }
+        row(h - 2, "",
+            filtered
+                ? (ru ? "F2 Все   ↑↓ PgUp PgDn   Esc Выход" : "F2 All   ↑↓ PgUp PgDn   Esc Close")
+                : (finished
+                       ? (ru ? "F2 Ошибки  ↑↓ PgUp PgDn  Esc Выход" : "F2 Issues  ↑↓ PgUp PgDn  Esc Close")
+                       : (ru ? "F2 Ошибки  ↑↓ PgUp PgDn  Esc Стоп" : "F2 Issues  ↑↓ PgUp PgDn  Esc Stop")),
+            96);
+        paint() << at(h - 1) << border << "└" << rule(w - 2) << "┘\x1b[0m" << std::flush;
+        if (!started) {
+            worker = std::async(std::launch::async, [&] { job(sink); });
+            started = true;
+        }
+        const int k = finished ? readKey() : readEvent(90);
+        const bool click = k >= keyMouse && k < keyResize && ((k - keyMouse) >> 12) == h;
+        if (k == 27 || k == keyF10 || (click && ((k - keyMouse) & 4095) > 22)) {
+            if (finished)
+                return;
+            stop = true;
+        } else if (k == 13 && finished)
+            return;
+        else if(k==1060 || k=='2' || click){filtered=!filtered;follow=false;top=0;}
+        else if(k==keyRight)offset=std::min<size_t>(offset+16,131072);
+        else if(k==keyLeft)offset=offset>16?offset-16:0;
+        else if(k==keyHome){top=0;follow=false;offset=0;}
+        else if(k==keyEnd)follow=true;
+        else if(k==keyPageUp || k==keyUp){size_t n=k==keyPageUp?page:1;top=top>n?top-n:0;follow=false;}
+        else if(k==keyPageDown || k==keyDown){top=std::min(last,top+(k==keyPageDown?page:1));follow=top==last;}
+    }
+}
+
 void viewer(const std::string& title, const std::string& text,
             const std::string& background) {
     beginModal();
@@ -253,7 +520,7 @@ void viewer(const std::string& title, const std::string& text,
         size_t firstLine=lines.empty()?0:top+1, lastLine=lines.empty()?0:std::min(lines.size(),top+(size_t)rows);
         int percent=lines.empty()?100:(int)(((lastLine?lastLine:1)*100)/lines.size()); if(percent>100)percent=100;
         std::string header=title+"  ["+std::to_string(firstLine)+"-"+std::to_string(lastLine)+"/"+std::to_string(lines.size())+"]  "+std::to_string(percent)+"%";
-        paint()<<at(1,1)<<dialogHeading(w,header);
+        paint()<<at(1,1)<<framedHeading(w,header,dialogBackground,false,"*","*");
         for(int r=0;r<rows;++r){size_t i=top+(size_t)r;std::string row=i<lines.size()?lines[i]:"";std::string rowStyle="\x1b[97m";if(row.rfind("OK",0)==0)rowStyle="\x1b[92m";else if(row.rfind("BAD",0)==0||row.rfind("MISSING",0)==0||row.rfind("ERROR",0)==0)rowStyle="\x1b[91m";paint()<<at(r+2,1)<<body<<rowStyle<<pad(trimWidth(row,w,false),w)<<"\x1b[0m";}
         const std::vector<std::string> buttons={"1 Помощь","2 Перейти","3 Начало","4 Конец","8 Кодировка","0 Выход"};
         paint()<<at(h,1); const int separators=(int)buttons.size()-1,usable=std::max(1,w-separators),base=usable/(int)buttons.size(),extra=usable%(int)buttons.size();
@@ -273,24 +540,82 @@ struct ProgressBox {
     }
 };
 thread_local int cancelWidth=0;
+struct ProgressView {
+    std::string title,detail,background,cancelText;
+    size_t current=0,total=0;
+    bool animated=false,ru=false;
+    std::pair<int,int> size{};
+};
+thread_local ProgressView currentView;
+thread_local std::function<void(int,int)> desktop;
+static void drawProgress(const ProgressView&,const ProgressBox&);
+constexpr int speedWidth=12;
 constexpr char spinner[]="|/-\\";
 
+static std::string volume(std::uint64_t bytes){
+    static constexpr const char* units[]={"B","KiB","MiB","GiB","TiB","PiB","EiB"};
+    double value=double(bytes);
+    int unit=0;
+    while(value>=1024 && unit<6){value/=1024;++unit;}
+    char buf[32];
+    std::snprintf(buf,sizeof buf,unit?"%.1f %s":"%.0f %s",value,units[unit]);
+    return buf;
+}
+
 class Activity {
+    std::uint64_t processed=0,expected=0;
     std::mutex lock;
     std::condition_variable wake;
     bool stopped=false;
     std::thread worker;
 public:
-    explicit Activity(const std::atomic<int>& percent){
-        const auto box=ProgressBox::layout(terminalSize());
-        const auto position="\x1b["+std::to_string(box.y+1)+";"+std::to_string(box.x+2)+"H";
+    void report(std::uint64_t done,std::uint64_t total){
+        if(!total)return;
+        std::lock_guard<std::mutex> guard(lock);
+        processed=std::min(done,total);
+        expected=total;
+    }
+    Activity(){
+        const int button=cancelWidth;
         try {
-            worker=std::thread([this,position,box,&percent]{
+            worker=std::thread([this,button,view=currentView,redraw=desktop]() mutable {
+                try{
+                using Clock=std::chrono::steady_clock;
+                auto repaintAt=Clock::now()+std::chrono::minutes(1);
+                auto box=ProgressBox::layout(view.size);
+                const bool ru=view.ru;
+                TransferRate rate;
                 std::unique_lock<std::mutex> guard(lock);
                 unsigned frame=0; int previous=-1;
                 while(!wake.wait_for(guard,std::chrono::milliseconds(125),[this]{return stopped;})){
-                    std::string update=position+"\x1b[47;1;34m"+spinner[++frame%4];
-                    const int value=percent.load(std::memory_order_relaxed);
+                    const auto done=processed,total=expected;
+                    guard.unlock();
+                    const auto size=terminalSize();
+                    if(size!=view.size || Clock::now()>=repaintAt){
+                        view.size=size;
+                        box=ProgressBox::layout(size);
+                        screen().invalidate();
+                        if(redraw)redraw(size.first,size.second);
+                        drawProgress(view,box);
+                        previous=-1;
+                        repaintAt=Clock::now()+std::chrono::minutes(1);
+                    }
+                    std::string update="\x1b["+std::to_string(box.y+1)+";"+std::to_string(box.x+2)+"H\x1b[47;1;34m"+spinner[++frame%4];
+                    const int value=total?(done==total?100:std::min(99,int(100.0*done/total))):-1;
+                    if(total){
+                        const auto speed=speedText(rate.sample(done),ru);
+                        const int spaces=std::max(0,speedWidth-int(textWidth(speed)));
+                        update+="\x1b["+std::to_string(box.y+1)+";"+std::to_string(box.x+box.width-speedWidth-2)+"H\x1b[0;47;34m";
+                        update+=std::string(spaces,' ')+speed;
+                        const int room=(box.width-button)/2-3;
+                        auto count=volume(done);
+                        const auto both=count+" / "+volume(total);
+                        if(int(both.size())<=room)count=both;
+                        if(int(count.size())<=room){
+                            update+="\x1b["+std::to_string(box.y+4)+";"+std::to_string(box.x+2)+"H\x1b[0;47;30m";
+                            update+=pad(count,room);
+                        }
+                    }
                     if(value>=0 && value!=previous){
                         int width=box.width-4,fill=value*width/100;
                         update+="\x1b["+std::to_string(box.y+2)+";"+std::to_string(box.x+2)+"H\x1b[0;47;30m";
@@ -300,7 +625,9 @@ public:
                         previous=value;
                     }
                     paint()<<update<<"\x1b[0m"<<std::flush;
+                    guard.lock();
                 }
+                }catch(const std::exception&){ /* Rendering errors must not terminate the archive operation. */ }
             });
         } catch(const std::system_error&) {
             // A terminal decoration must not prevent extraction.
@@ -311,6 +638,18 @@ public:
         {std::lock_guard<std::mutex> guard(lock);stopped=true;}
         wake.notify_one();
         worker.join();
+        // Recover the terminal after a long transfer or a disrupted SSH repaint.
+        std::cout.clear();
+        paint().clear();
+        screen().invalidate();
+#ifdef _WIN32
+        if(inputChanged)SetConsoleMode(inputHandle,activeInputMode);
+#else
+        if(posixRaw){
+            while(tcsetattr(STDIN_FILENO,TCSANOW,&posixActive)<0 && errno==EINTR){}
+            tcflow(STDOUT_FILENO,TCOON);
+        }
+#endif
     }
 };
 }
@@ -318,42 +657,54 @@ public:
 static bool progressCancelled(bool immediate);
 
 bool withActivity(const std::function<bool(const ProgressCallback&)>& operation,bool& cancelled){
-    std::atomic<int> percent{-1};
-    Activity activity(percent);
+
+    Activity activity;
     cancelled=false;
     return operation([&](std::uint64_t done,std::uint64_t total){
-        if(total)percent.store(int(100.0*done/total),std::memory_order_relaxed);
+        activity.report(done,total);
         cancelled=progressCancelled(false);
         return cancelled;
     });
 }
 
 bool progress(const std::string& title, const std::string& detail,
-              size_t current, size_t total, const std::string& background, const std::string& cancelText,bool animated) {
+              size_t current, size_t total, const std::string& background, const std::string& cancelText,bool animated,bool ru) {
     beginModal();
-    const auto [boxWidth,x,y]=ProgressBox::layout(terminalSize());
+    currentView={title,detail,background,cancelText,current,total,animated,ru,terminalSize()};
+    cancelWidth=int(textWidth(cancelText))+4;
+    drawProgress(currentView,ProgressBox::layout(currentView.size));
+    paint()<<std::flush;
+    return !progressCancelled(true);
+}
+
+void setProgressDesktop(std::function<void(int,int)> redraw){desktop=std::move(redraw);}
+
+namespace {
+static void drawProgress(const ProgressView& view,const ProgressBox& box){
+    const auto& [title,detail,background,cancelText,current,total,animated,ru,size]=view;
+    const auto [boxWidth,x,y]=box;
 
     auto at=[](int row,int col){return "\x1b["+std::to_string(row)+";"+std::to_string(col)+"H";};
     const std::string line=borderStyle(background);
     const bool spin=animated && current<total;
-    const int room=boxWidth-(spin?6:4);
+    const int room=boxWidth-(spin?6+speedWidth+1:4);
     paint()<<at(y,x)<<dialogHeading(boxWidth,title)
            <<at(y+1,x)<<dialogBackground<<line<<"│ ";
     if(spin)paint()<<"\x1b[1;34m| ";
-    paint()<<"\x1b[0;47;30m"<<pad(trimWidth(detail,room,false),room)<<line<<" │";
+    paint()<<"\x1b[0;47;30m"<<pad(trimWidth(detail,room,false),spin?boxWidth-6:room)<<line<<" │";
     int inner=std::max(1,boxWidth-4); size_t safeTotal=total?total:1; size_t done=std::min(current,safeTotal);
-    int filled=(int)((done*inner)/safeTotal); if(filled>inner)filled=inner;
+    int filled=spin?0:(int)((done*inner)/safeTotal); if(filled>inner)filled=inner;
     std::string bar="["+std::string(filled,'#')+std::string(inner-filled,' ')+"]";
     paint()<<at(y+2,x)<<dialogBackground<<"\x1b[30m│"<<pad(bar,boxWidth-2)<<"│";
     paint()<<at(y+3,x)<<dialogBackground<<line<<"├"<<rule(boxWidth-2)<<"┤";
-    std::string count=std::to_string(current)+" / "+std::to_string(total);
+    std::string count=spin?"":std::to_string(current)+" / "+std::to_string(total);
     const std::string cancelLabel="< "+cancelText+" >";
-    cancelWidth=static_cast<int>(textWidth(cancelLabel));
+    const int cancelWidth=static_cast<int>(textWidth(cancelLabel));
     int cancelX=x+(boxWidth-cancelWidth)/2;
     paint()<<at(y+4,x)<<dialogBackground<<"\x1b[30m│"<<pad(count,boxWidth-2)<<"│"
              <<at(y+4,cancelX)<<"\x1b[44;93m"<<cancelLabel<<"\x1b[0m"
-             <<at(y+5,x)<<dialogBackground<<line<<"└"<<rule(boxWidth-2)<<"┘\x1b[0m"<<std::flush;
-    return !progressCancelled(true);
+             <<at(y+5,x)<<dialogBackground<<line<<"└"<<rule(boxWidth-2)<<"┘\x1b[0m";
+}
 }
 
 static bool progressCancelled(bool immediate){
@@ -390,7 +741,7 @@ static bool progressCancelled(bool immediate){
     int c=readKey();
 #else
     if(!terminalInput.buffered() && !ready(0))return false;
-    int c=terminalInput.next(readByte);
+    int c=terminalInput.next([](int ms){return readByte(ms<0?0:ms);});
 #endif
     if(c==27 || c==keyF10)return true;
     return c>=keyMouse && c<keyResize && hit((c-keyMouse)&4095,(c-keyMouse)>>12);
@@ -416,18 +767,25 @@ static void appendInputChar(std::string& value, int c) {
     }
 }
 
-static int readEvent() {
+static int readEvent(int timeout) {
 #ifdef _WIN32
     if (inputChanged) {
         INPUT_RECORD record{};
         DWORD count = 0;
         for (;;) {
+            if(timeout>=0 && WaitForSingleObject(inputHandle,timeout)!=WAIT_OBJECT_0)return 0;
             if (!ReadConsoleInputW(inputHandle, &record, 1, &count)) break;
             if (record.EventType == WINDOW_BUFFER_SIZE_EVENT) return keyResize;
             if (record.EventType == KEY_EVENT && record.Event.KeyEvent.bKeyDown) {
                 WORD v = record.Event.KeyEvent.wVirtualKeyCode;
                 if ((record.Event.KeyEvent.dwControlKeyState & (LEFT_ALT_PRESSED|RIGHT_ALT_PRESSED)) && v==VK_F1) return keyAltF1;
                 if ((record.Event.KeyEvent.dwControlKeyState & (LEFT_ALT_PRESSED|RIGHT_ALT_PRESSED)) && v==VK_F2) return keyAltF2;
+                const DWORD modifiers=record.Event.KeyEvent.dwControlKeyState;
+                if((modifiers&(LEFT_ALT_PRESSED|RIGHT_ALT_PRESSED)) &&
+                   !(modifiers&(LEFT_CTRL_PRESSED|RIGHT_CTRL_PRESSED))){
+                    if(v=='H')return keyAltH;
+                    if(v=='V')return keyAltV;
+                }
                 if (v==VK_INSERT) return keyInsert;
                 if (record.Event.KeyEvent.dwControlKeyState & SHIFT_PRESSED) {
                     if(v==VK_UP) return keyShiftUp;
@@ -460,6 +818,7 @@ static int readEvent() {
             }
         }
     }
+    if(timeout>=0 && !_kbhit()){std::this_thread::sleep_for(std::chrono::milliseconds(timeout));return 0;}
     int c = _getch();
     if (c == 0 || c == 224) return 1000 + _getch();
     return c;
@@ -467,12 +826,13 @@ static int readEvent() {
 
     const auto size = terminalSize();
     for (;;) {
-        if (!terminalInput.buffered() && !ready(200)) {
+        if (!terminalInput.buffered() && !ready(timeout<0?200:timeout)) {
+            if(timeout>=0)return 0;
             if (terminalSize() != size) return keyResize;
             continue;
         }
         const int event = terminalInput.next(readByte);
-        if (event) return event;
+        if (event || timeout>=0) return event;
     }
 #endif
 }
@@ -485,6 +845,11 @@ int readKey() {
     const int event = readEvent();
     cancelled = event == 27;
     return event;
+}
+
+int idleKey(){
+    auto event=readEvent(150);
+    return event?event:keyResize;
 }
 
 // Explicit diagnostics only. Never log keystrokes to disk or dispatch actions.
@@ -638,7 +1003,7 @@ std::string input(const std::string& title, const std::string& prompt,
 FormResult form(const std::string& title, const std::string& prompt,
                 const std::string& background, const std::string& initial,
                 const std::vector<std::string>& buttons,
-                const std::string& secondPrompt,const std::string& secondInitial) {
+                const std::string& secondPrompt,const std::string& secondInitial,bool secret) {
     beginModal();
     if (buttons.empty()) return {};
     const bool two=!secondPrompt.empty();
@@ -663,8 +1028,8 @@ FormResult form(const std::string& title, const std::string& prompt,
             else paint()<<"│ "<<"\x1b[0;107;30m"<<pad(trimWidth(text,room,true),room)
                         <<dialogBackground<<line<<" │";
         };
-        field(y+1,prompt,first,!editingSecond);
-        if(two)field(y+3,secondPrompt,second,editingSecond);
+        field(y+1,prompt,secret?std::string(textWidth(first),'*'):first,!editingSecond);
+        if(two)field(y+3,secondPrompt,secret?std::string(textWidth(second),'*'):second,editingSecond);
         paint()<<at(y+actions-1,x)<<dialogBackground<<line<<"├"<<rule(boxWidth-2)<<"┤";
         std::string buttonLine;
         for (size_t i = 0; i < buttons.size(); ++i) {
@@ -728,6 +1093,90 @@ static std::vector<std::string> wrapDescription(std::string text,size_t width){
     }
     if(!text.empty())lines.push_back(text);
     return lines;
+}
+
+// Help is a modal reader with an index. Wrap at the current cell width,
+// without changing the horizontal layout used by the F3 file viewer.
+void showHelp(const std::vector<HelpTopic>& topics,bool ru,const std::string& background,
+              const std::function<void()>& redraw){
+    if(topics.empty())return;
+    beginModal();
+    const int count=int(topics.size());
+    const std::string title=ru?"Справка":"Help";
+    int current=0,top=0;
+    bool index=true;
+    for(;;){
+        redraw();
+        auto [cols,rows]=terminalSize();
+        const int width=std::min(86,std::max(40,cols)-2);
+        const int height=std::min(index?count+4:28,std::max(16,rows)-1);
+        const int x=(std::max(40,cols)-width)/2+1;
+        const int y=(std::max(16,rows)-height)/2+1;
+        const int visible=height-4,room=width-4;
+        auto at=[&](int row){return "\x1b["+std::to_string(y+row)+";"+std::to_string(x)+"H";};
+        std::vector<std::string> lines;
+        if(index){
+            for(int i=0;i<count;++i)
+                lines.push_back(std::string(1,topics[i].shortcut)+"  "+topics[i].title);
+            top=std::max(0,current-visible+1);
+        }else{
+            std::istringstream input(topics[current].text);
+            std::string line;
+            while(std::getline(input,line)){
+                if(line.empty()){lines.emplace_back();continue;}
+                for(auto& part:wrapDescription(line,room))lines.push_back(std::move(part));
+            }
+        }
+        const int last=std::max(0,int(lines.size())-visible);
+        top=std::clamp(top,0,last);
+        auto caption=index?title+" · ZPAQ-fm":topics[current].title;
+        if(!index && last)caption+="  "+std::to_string(top+visible)+"/"+std::to_string(lines.size());
+        const auto frame=std::string("\x1b[0m")+dialogBackground+borderStyle(background);
+        paint()<<at(0)<<dialogHeading(width,caption);
+        for(int i=0;i<visible;++i){
+            const int pos=top+i;
+            auto text=pos<int(lines.size())?lines[pos]:"";
+            auto color=index && pos==current?selectedStyle(background):
+                !index && (pos==0 || text.rfind("F9 ",0)==0)?std::string("\x1b[0;47;34m"):
+                std::string("\x1b[0;47;30m");
+            paint()<<at(i+1)<<frame<<"│ "<<color<<pad(trimWidth(text,room,false),room)<<frame<<" │";
+        }
+        const std::string hint=index?(ru?"↑↓  Enter Открыть   Esc Выход":"↑↓  Enter Open   Esc Exit"):
+            (ru?"← → Темы  ↑↓ Текст  Esc К списку":"← → Topics  ↑↓ Scroll  Esc Index");
+        paint()<<at(height-3)<<frame<<"├"<<rule(width-2)<<"┤"
+               <<at(height-2)<<frame<<"│ "<<"\x1b[0;47;34m"<<pad(trimWidth(hint,room,false),room)
+               <<frame<<" │"<<at(height-1)<<frame<<"└"<<rule(width-2)<<"┘\x1b[0m"<<std::flush;
+        int c=readKey();
+        if(c==keyResize)continue;
+        if(c==keyF10 || (index && c==27))return;
+        if(c==27 || c==keyF1){index=true;top=0;continue;}
+        if(c>=keyMouse && c<keyResize){
+            int event=c-keyMouse,mx=(event&4095)-x,my=(event>>12)-y;
+            if(mx<=0 || mx>=width-1)continue;
+            if(my==height-2 && mx>=width/2){if(index)return;index=true;top=0;}
+            else if(index && my>0 && my<=visible && top+my-1<count){
+                current=top+my-1;index=false;top=0;
+            }
+            continue;
+        }
+        if(index){
+            const int shortcut=c>='a' && c<='z'?c-'a'+'A':c;
+            for(int n=0;n<count;++n)if(topics[n].shortcut==shortcut){
+                current=n;c=13;break;
+            }
+            if(c==13 || c==keyRight){index=false;top=0;}
+            else if(c==keyUp || c==keyDown)current=menuStep(current,count,c==keyUp?-1:1);
+            else if(c==keyHome || c==keyPageUp)current=0;
+            else if(c==keyEnd || c==keyPageDown)current=count-1;
+        }else if(c==keyLeft || c==keyRight || c==9){
+            current=menuStep(current,count,c==keyLeft?-1:1);top=0;
+        }else if(c==keyUp)--top;
+        else if(c==keyDown)++top;
+        else if(c==keyPageUp)top-=visible;
+        else if(c==keyPageDown || c==' ')top+=visible;
+        else if(c==keyHome)top=0;
+        else if(c==keyEnd)top=last;
+    }
 }
 
 int describedSelect(const std::string& title,const std::string& subtitle,
@@ -830,7 +1279,13 @@ ChecksumChoice checksumDialog(const std::vector<std::string>& algorithms,
         for(int r=0;r<visible;++r){
             const int index=first+r;
             const bool chosen=index==value.algorithm;
-            auto label=(chosen?"(*) ":"( ) ")+algorithms[index];
+            auto name=algorithms[index];
+            std::replace(name.begin(),name.end(),'_','-');
+            auto label=(chosen?"(*) ":"( ) ")+name;
+            if(visible==count || !chosen){
+                const auto note=index==0?"SFV":(name=="BLAKE3"?"256":name=="MD5"?"128":name=="SHA1"?"160":name.substr(name.size()-3));
+                label=pad(label,17)+note+(index==0?"":(ru?" бит":" bits"));
+            }
             if(visible<count && chosen)label+="  "+std::to_string(index+1)+"/"+std::to_string(count);
             row(1+r,label,focus==List && chosen);
         }
@@ -1080,11 +1535,17 @@ bool confirm(const std::string& title, const std::string& prompt,
 
 int select(const std::string& title, const std::vector<std::string>& items,
            const std::string& background, int initial,
-           const std::vector<bool>& disabled, bool error, bool forceVertical) {
+           const std::vector<bool>& disabled, bool error, bool forceVertical,int hintRGB,const std::function<void()>& redraw) {
     beginModal();
     if (items.empty()) return -1;
     if (items.size()==2&&!forceVertical&&disabled.empty()) return selectTwo(title,items,background,initial,error);
     int current = std::clamp(initial, 0, static_cast<int>(items.size()) - 1);
+    std::string hintStyle="\x1b[41;90m";
+    if(hintRGB>=0){
+        int r=(hintRGB>>16)&255,g=(hintRGB>>8)&255,b=hintRGB&255;
+        hintStyle=std::string("\x1b[0;")+(299*r+587*g+114*b>145000?"40":"107")+
+            ";38;2;"+std::to_string(r)+";"+std::to_string(g)+";"+std::to_string(b)+"m";
+    }
     auto isDisabled=[&](int i){return i>=0&&i<(int)disabled.size()&&disabled[(size_t)i];};
     auto move=[&](int direction){
         current=menuStep(current,int(items.size()),direction,isDisabled);
@@ -1099,10 +1560,11 @@ int select(const std::string& title, const std::vector<std::string>& items,
         if(index<first||index>=first+boxHeight-2)return;
         const int row=index-first+1; std::string text=index<(int)items.size()?items[(size_t)index]:"";
         paint()<<at(y+row,x)<<fill<<(error?"\x1b[97m":"\x1b[30m")<<"│"
-                 <<(index==current?selectedStyle(background):(isDisabled(index)?"\x1b[41;90m":(error?"\x1b[41;97m":"\x1b[47;30m")))
+                 <<(index==current?selectedStyle(background):(isDisabled(index)?hintStyle:(error?"\x1b[41;97m":"\x1b[47;30m")))
                  <<pad(trimWidth(text,boxWidth-2,false),boxWidth-2)<<fill<<(error?"\x1b[97m":"\x1b[30m")<<"│";
     };
     auto drawAll=[&](){
+        if(redraw)redraw();
         auto size=terminalSize();width=std::max(40,size.first);height=std::max(16,size.second);
         size_t contentWidth=textWidth(title)+4;for(const auto& item:items)contentWidth=std::max(contentWidth,textWidth(item));
         boxWidth=std::min(64,std::min(std::max(24,static_cast<int>(contentWidth)+2),width-4));
@@ -1136,16 +1598,3 @@ int select(const std::string& title, const std::vector<std::string>& items,
 }
 
 } // namespace zfm::console
-
-
-
-
-
-
-
-
-
-
-
-
-

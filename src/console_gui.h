@@ -44,6 +44,8 @@ constexpr int keyAltF2 = 4002;
 constexpr int keyInsert = 4003;
 constexpr int keyShiftUp = 4004;
 constexpr int keyShiftDown = 4005;
+constexpr int keyAltH = 4006;
+constexpr int keyAltV = 4007;
 constexpr int keyResize = 3000000;
 constexpr int keyMouse = 2000000;
 
@@ -52,6 +54,10 @@ void initialize();
 void restore();
 void clear(const std::string& background);
 void pause(const std::string& message);
+struct HelpTopic { char shortcut; std::string title,text; };
+void showHelp(const std::vector<HelpTopic>& topics,bool russian,const std::string& background,
+              const std::function<void()>& redraw);
+
 struct AboutInfo {
     std::string title, product, copyright, engines, build, close;
     std::string classic, franz, platform, compiler, timestamp;
@@ -60,17 +66,29 @@ void aboutDialog(const AboutInfo& info);
 
 void message(const std::string& title, const std::string& text,
              const std::string& background, bool error = false);
+enum class CheckState {List,Reading,Progress,Match,Mismatch,Missing,Error,Invalid};
+struct CheckEvent {
+    CheckState state;
+    std::string name,algorithm,expected,actual;
+    std::uint64_t bytes=0,total=0;
+};
+using CheckSink=std::function<bool(const CheckEvent&)>;
+using CheckJob=std::function<void(const CheckSink&)>;
+void checksumMonitor(const std::string& request,bool ru,const CheckJob& job);
 void viewer(const std::string& title, const std::string& text,
             const std::string& background);
+// The progress renderer owns the display until withActivity joins its worker.
+void setProgressDesktop(std::function<void(int,int)> redraw);
 // Draw a non-blocking modal progress surface. Callers update it between items.
 bool progress(const std::string& title, const std::string& detail,
               size_t current, size_t total, const std::string& background,
-              const std::string& cancelText,bool animated);
+              const std::string& cancelText,bool animated,bool ru=false);
 // Keep the operation on the calling thread. Only the spinner writes to the
 // terminal until the operation returns or throws.
 using ProgressCallback=std::function<bool(std::uint64_t,std::uint64_t)>;
 bool withActivity(const std::function<bool(const ProgressCallback&)>& operation,bool& cancelled);
 int readKey();
+int idleKey();
 void testKeys();
 bool lastDialogCancelled();
 std::uint64_t modalEpoch();
@@ -82,7 +100,7 @@ struct FormResult { bool accepted{}; std::string value, secondValue; };
 FormResult form(const std::string& title, const std::string& prompt,
                 const std::string& background, const std::string& initial = {},
                 const std::vector<std::string>& buttons = {"OK", "Cancel"},
-                const std::string& secondPrompt = {}, const std::string& secondInitial = {});
+                const std::string& secondPrompt = {}, const std::string& secondInitial = {}, bool secret=false);
 struct DescribedItem { std::string label, description; };
 int describedSelect(const std::string& title,const std::string& subtitle,
                     const std::vector<DescribedItem>& items,int initial,
@@ -109,6 +127,7 @@ bool confirm(const std::string& title, const std::string& prompt,
 int select(const std::string& title, const std::vector<std::string>& items,
            const std::string& background, int initial = 0,
            const std::vector<bool>& disabled = {}, bool error = false,
-           bool forceVertical = false);
+           bool forceVertical = false, int hintRGB = -1,
+           const std::function<void()>& redraw = {});
 
 } // namespace zfm::console

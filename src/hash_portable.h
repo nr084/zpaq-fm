@@ -47,6 +47,4 @@ struct Sha3 {
     void update(const unsigned char*p,size_t n){while(n){size_t t=std::min(n,rate-pos);for(size_t i=0;i<t;++i)a[(pos+i)/8]^=uint64_t(p[i])<<((pos+i)%8*8);pos+=t;p+=t;n-=t;if(pos==rate){perm();pos=0;}}}
     std::string finish(){a[pos/8]^=uint64_t(0x06)<<((pos%8)*8);a[(rate-1)/8]^=uint64_t(0x80)<<(((rate-1)%8)*8);perm();unsigned char o[64];for(size_t i=0;i<digest;++i)o[i]=static_cast<unsigned char>(a[i/8]>>((i%8)*8));return hex_bytes(o,digest);}
 };
-template<class H> static std::string file_hash(const std::filesystem::path& p,H h){std::ifstream f(p,std::ios::binary);if(!f)return {};unsigned char b[65536];while(f){f.read(reinterpret_cast<char*>(b),sizeof b);auto n=f.gcount();if(n>0)h.update(b,size_t(n));}return h.finish();}
-static std::string portable(const std::filesystem::path& p,const std::string& alg){if(alg=="MD5")return file_hash(p,Md5{});if(alg=="SHA384")return file_hash(p,Sha512{true});if(alg=="SHA512")return file_hash(p,Sha512{false});if(alg=="SHA3_224")return file_hash(p,Sha3{144,28});if(alg=="SHA3_256")return file_hash(p,Sha3{136,32});if(alg=="SHA3_384")return file_hash(p,Sha3{104,48});if(alg=="SHA3_512")return file_hash(p,Sha3{72,64});return {};}
 }

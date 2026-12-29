@@ -17,7 +17,7 @@ for(const w of [91,40,160]){
             if(row<8||row>20||col<start||col>=start+box)assert.equal(cells[j],base[j]);
         }
         assert(lines[0].includes(en?'About':'О программе'));
-        assert(lines[1].includes('Z-PAQ File Manager (ZPAQ-fm) 1.0'));
+        assert(lines[1].includes('Z-PAQ File Manager (ZPAQ-fm) 1.1'));
         assert(lines[2].includes('© nr084'));
         assert.match(lines[4],/libzpaq 7\.15 +Matt Mahoney/);
         assert.match(lines[5],/zpaqfranz 66\.1 +© Franco Corbelli/);

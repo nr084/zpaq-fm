@@ -69,6 +69,8 @@ public:
         if (c == 27 || c == 0x9b || c == 0x8f) {
             int prefix = c == 27 ? read(escapeWait) : c == 0x9b ? '[' : 'O';
             if (vt52 && prefix >= 'P' && prefix <= 'Y') return keyF1 + prefix - 'P'; // VT52
+            if(c==27 && (prefix=='h' || prefix=='H'))return keyAltH;
+            if(c==27 && (prefix=='v' || prefix=='V'))return keyAltV;
             if (prefix != '[' && prefix != 'O') {
                 pending = prefix;
                 return 27;

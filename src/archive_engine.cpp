@@ -1,5 +1,6 @@
 #include "archive_engine.h"
 #include "staging.h"
+#include "file_times.h"
 #include <limits>
 
 #include "../vendor/zpaq/libzpaq.h"
@@ -18,6 +19,11 @@
 #include <cstring>
 #include <cctype>
 #include <new>
+#include <future>
+#include <atomic>
+#include <deque>
+#include <thread>
+#include <string_view>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -32,21 +38,11 @@ namespace fs = std::filesystem;
 
 namespace zfm::archive {
 
-static std::string selectedEngine = "classic";
+static thread_local std::string selectedEngine = "classic";
 void setEngine(const std::string& engine) { selectedEngine = engine == "franz" ? "franz" : "classic"; }
 const char* engineName() { return selectedEngine == "franz" ? "zpaqfranz 66.1" : "ZPAQ 7.15"; }
 
-class FileReader final : public libzpaq::Reader {
-    std::ifstream file;
-    std::uintmax_t position{};
-public:
-    explicit FileReader(const fs::path& path) : file(path, std::ios::binary) {}
-    int get() override { int c = file.get(); if(c==EOF)return -1; ++position; return c; }
-    int read(char* buffer, int size) override { file.read(buffer, size); const auto count=static_cast<int>(file.gcount()); if(count>0)position+=static_cast<std::uintmax_t>(count); return count; }
-    bool good() const { return file.good() || file.eof(); }
-    std::uintmax_t tell() const { return position; }
-    bool seek(std::uintmax_t target) { file.clear(); file.seekg(static_cast<std::streamoff>(target),std::ios::beg); if(!file)return false; position=target; return true; }
-};
+#include "archive_io.h"
 
 class FileWriter final : public libzpaq::Writer {
     std::ofstream file;
@@ -99,68 +95,8 @@ static void putLe(libzpaq::StringBuffer& out, std::uint64_t value, int bytes) {
     for (int i=0; i<bytes; ++i) { out.put(static_cast<int>(value & 255)); value >>= 8; }
 }
 
-static std::uint64_t fileDate(const fs::path& source) {
-    std::error_code ec;
-    auto fileTime=fs::last_write_time(source,ec);
-    std::time_t stamp=std::time(nullptr);
-    if(!ec) {
-        const auto systemTime=std::chrono::time_point_cast<std::chrono::system_clock::duration>(
-            fileTime-fs::file_time_type::clock::now()+std::chrono::system_clock::now());
-        stamp=std::chrono::system_clock::to_time_t(systemTime);
-    }
-    std::tm tm{};
-#ifdef _WIN32
-    gmtime_s(&tm,&stamp);
-#else
-    gmtime_r(&stamp,&tm);
-#endif
-    return std::uint64_t(tm.tm_year+1900)*10000000000ULL + std::uint64_t(tm.tm_mon+1)*100000000ULL +
-           std::uint64_t(tm.tm_mday)*1000000ULL + std::uint64_t(tm.tm_hour)*10000ULL +
-           std::uint64_t(tm.tm_min)*100ULL + std::uint64_t(tm.tm_sec);
-}
-
-struct JidacState {
-    bool jidac=false;
-    std::uint32_t fragments=0;
-    std::uint64_t date=0;
-    std::map<std::string,std::pair<std::uint32_t,std::uint32_t>> hashes;
-};
 static bool extractImpl(const fs::path& archive, const fs::path& destination,
                         const std::map<std::string,std::string>* selected,const ExtractProgress& cancel={});
-
-static JidacState scanJidacState(const fs::path& archive) {
-    JidacState state;
-    FileReader input(archive);
-    if (!input.good()) return state;
-    libzpaq::Decompresser d; d.setInput(&input);
-    libzpaq::StringBuffer fn, comment;
-    auto u32=[](const char* p)->std::uint32_t{return std::uint32_t((unsigned char)p[0])|
-        (std::uint32_t((unsigned char)p[1])<<8)|(std::uint32_t((unsigned char)p[2])<<16)|
-        (std::uint32_t((unsigned char)p[3])<<24);};
-    auto journaling=[](const libzpaq::StringBuffer& c){return c.size()>=4 &&
-        std::string(c.c_str()+c.size()-4,4)==std::string("jDC\x01",4);};
-    while (d.findBlock()) while (d.findFilename(&fn)) {
-        comment.reset(); d.readComment(&comment);
-        std::string name(fn.c_str(),fn.size());
-        if (journaling(comment) && name.size()==28 && name.compare(0,3,"jDC")==0) {
-            state.jidac=true;
-            std::uint64_t date=0; for(size_t i=3;i<17 && std::isdigit((unsigned char)name[i]);++i) date=date*10+name[i]-'0';
-            state.date=std::max(state.date,date);
-            libzpaq::StringBuffer payload; if(name[17]=='h'){d.setOutput(&payload); while(d.decompress()){} d.readSegmentEnd();} else {d.setOutput(nullptr); d.readSegmentEnd();}
-            if(name[17]=='h' && payload.size()>=4 && (payload.size()-4)%24==0) {
-                std::uint32_t start=0; for(size_t i=18;i<28 && std::isdigit((unsigned char)name[i]);++i) start=start*10+name[i]-'0';
-                const std::uint32_t count=std::uint32_t((payload.size()-4)/24);
-                state.fragments=std::max(state.fragments,start+count-1);
-                for(std::uint32_t i=0;i<count;++i){
-                    const char* p=payload.c_str()+4+i*24;
-                    state.hashes[std::string(p,20)]={start+i, u32(p+20)};
-                }
-            }
-        } else { d.setOutput(nullptr); while(d.decompress()){} d.readSegmentEnd(); }
-        fn.reset();
-    }
-    return state;
-}
 
 // JIDAC dates are decimal UTC calendar fields, not elapsed seconds.
 static std::uint64_t nextDate(std::uint64_t date){
@@ -186,96 +122,6 @@ static std::uint64_t nextDate(std::uint64_t date){
     return year*10000000000ULL+month*100000000ULL+day*1000000ULL+hour*10000+minute*100+second;
 }
 
-static bool appendJidacTransaction(const fs::path& archive, const fs::path& source,
-                                   int compressionLevel, const std::string& archiveName,
-                                   const JidacState& old) {
-    // This writer currently emits one fragment per file. libzpaq's write
-    // length is signed and the block also needs a trailer and model overhead.
-    constexpr auto maxBlock=(1ULL<<31)-4096-12;
-    const auto expected=fs::file_size(source);
-    if(expected>maxBlock)throw std::runtime_error("File exceeds the single-block ZPAQ-fm writer limit");
-    SourceReader input(source); if(!input.good()) return false;
-    libzpaq::StringBuffer raw; char buffer[65536];
-    for(;;){
-        int n=input.read(buffer,sizeof buffer);
-        if(n<=0)break;
-        if(raw.size()+size_t(n)>expected)return false;
-        raw.write(buffer,n);
-    }
-    if(raw.size()!=expected)return false;
-    libzpaq::SHA1 sha; sha.write(reinterpret_cast<const char*>(raw.data()),raw.size());
-    const std::uint64_t entryDate=fileDate(source);
-    const std::string digest(sha.result(),20);
-    auto known=old.hashes.find(digest);
-    const bool deduplicated=known!=old.hashes.end() && known->second.second==raw.size();
-    const std::uint32_t fragment=deduplicated?known->second.first:old.fragments+1;
-    const std::uint64_t now=entryDate>old.date?entryDate:nextDate(old.date);
-    const std::string stamp=std::to_string(now);
-    auto blockName=[&](char type,std::uint32_t number){std::string n="jDC"+stamp+type;std::string s=std::to_string(number);return n+std::string(10-s.size(),'0')+s;};
-    auto encode=[&](libzpaq::StringBuffer* in,libzpaq::StringBuffer* out,const char* method,const std::string& name){
-        if(selectedEngine=="franz") libzpaq::compressFranzBlock(in,out,method,name.c_str(),"jDC\x01");
-        else libzpaq::compressBlock(in,out,method,name.c_str(),"jDC\x01");
-    };
-    // JIDAC data blocks carry the fragment bytes followed by a compact
-    // trailer: one uncompressed fragment size, a movable-block offset (0),
-    // and the fragment count. WCX/zpaqfranz validate this trailer as part of
-    // the fragment checksum contract.
-    const auto sourceSize=raw.size();
-    libzpaq::StringBuffer data; const std::string dname=blockName('d',fragment);
-    const int level=std::max(0,std::min(selectedEngine=="franz"?6:5,compressionLevel));
-    if(!deduplicated){
-        putLe(raw,sourceSize,4); putLe(raw,0,4); putLe(raw,1,4);
-        encode(&raw,&data,std::to_string(level).c_str(),dname);
-    }
-    if(data.size()>std::numeric_limits<int>::max())return false;
-
-    libzpaq::StringBuffer cbody; putLe(cbody,data.size(),8);
-    libzpaq::StringBuffer cblock; encode(&cbody,&cblock,"0",blockName('c',old.fragments));
-    libzpaq::StringBuffer hbody,hblock;
-    if(!deduplicated){putLe(hbody,data.size(),4); hbody.write(digest.data(),20); putLe(hbody,sourceSize,4); encode(&hbody,&hblock,"0",blockName('h',fragment));}
-    libzpaq::StringBuffer ibody; putLe(ibody,entryDate,8); ibody.write(archiveName.c_str(),static_cast<int>(archiveName.size()+1));
-#ifdef _WIN32
-    const DWORD attrs=GetFileAttributesW(source.wstring().c_str());
-    putLe(ibody,attrs==INVALID_FILE_ATTRIBUTES?0:5,4); if(attrs!=INVALID_FILE_ATTRIBUTES){ibody.put('w');putLe(ibody,attrs,4);}
-#else
-    putLe(ibody,0,4);
-#endif
-    putLe(ibody,1,4); putLe(ibody,fragment,4);
-    libzpaq::StringBuffer iblock; encode(&ibody,&iblock,"1",blockName('i',1));
-
-    FileWriter output(archive,true); if(!output.good()) return false;
-    output.write(reinterpret_cast<const char*>(cblock.data()),cblock.size()); output.write(reinterpret_cast<const char*>(data.data()),data.size());
-    if(!deduplicated) output.write(reinterpret_cast<const char*>(hblock.data()),hblock.size());
-    output.write(reinterpret_cast<const char*>(iblock.data()),iblock.size());
-    return output.finish();
-}
-
-static bool convertStreamingAndAdd(const fs::path& archive, const fs::path& source,
-                                   int compressionLevel, const std::string& archiveName) {
-    if(fs::is_symlink(archive))return false;
-    const auto originalSize=fs::file_size(archive);
-    const auto stamp=fs::last_write_time(archive);
-    zfm::StagingDirectory stage(archive);
-    const auto content=stage.path()/"content";
-    if(!fs::create_directory(content) || !extractImpl(archive,content,nullptr))return false;
-    const auto rebuilt=stage.path()/"archive.zpaq";
-    for(const auto& item:fs::recursive_directory_iterator(content)){
-        if(!item.is_regular_file())continue;
-        const auto rel=item.path().lexically_relative(content);
-        if(!appendJidacTransaction(rebuilt,item.path(),compressionLevel,
-                                   utf8Path(rel),scanJidacState(rebuilt)))return false;
-    }
-    if(!appendJidacTransaction(rebuilt,source,compressionLevel,archiveName,
-                               scanJidacState(rebuilt)))return false;
-    if(fs::file_size(archive)!=originalSize || fs::last_write_time(archive)!=stamp)return false;
-#ifndef _WIN32
-    fs::permissions(rebuilt,fs::status(archive).permissions() & fs::perms::mask);
-#endif
-    std::error_code ec;
-    fs::rename(rebuilt,archive,ec);
-    return !ec;
-}
-
 using Selection = std::map<std::string,std::string>;
 using Id = std::uint32_t;
 struct Fragment {
@@ -299,9 +145,11 @@ struct DecodedWindow {
 struct Journal {
     mutable DecodedWindow window;
     std::map<Id,DataBlock> blocks;
-    struct File {std::vector<Id> ids; std::int64_t modified=0;};
+    struct File {std::vector<Id> ids; std::int64_t modified=0;std::string attrs;int version=0;};
     std::map<std::string,File> files;
     std::vector<std::string> dates;
+    std::map<std::string,File> deleted;
+    std::set<int> changed;
     std::vector<Entry> streaming;
     bool backslashes=false;
     const DataBlock& blockFor(Id id,Id& first)const {
@@ -345,6 +193,20 @@ public:
     }
 };
 
+static std::int64_t streamDate(libzpaq::StringBuffer& comment){
+    // ZPAQ 7.15 -method s: byte count, UTC timestamp, optional attributes.
+    std::string_view s(comment.c_str(),comment.size());
+    auto split=s.find(' ');
+    if(!split || split==s.npos || s.substr(0,split).find_first_not_of("0123456789")!=s.npos)return 0;
+    s.remove_prefix(split+1);
+    if(s.size()<14 || (s.size()>14 && s[14]!=' '))return 0;
+    std::int64_t date=0;
+    for(char ch:s.substr(0,14)){
+        if(ch<'0' || ch>'9')return 0;
+        date=date*10+ch-'0';
+    }
+    return zfm::times::valid(date)?date:0;
+}
 static bool journalSegment(const std::string& n,libzpaq::StringBuffer& comment){
     return n.size()==28 && n.compare(0,3,"jDC")==0 && comment.size()>=4 &&
            std::memcmp(comment.c_str()+comment.size()-4,"jDC\x01",4)==0;
@@ -376,11 +238,23 @@ static void readFiles(IndexReader& in,Journal& journal){
         auto date=in.number(8);
         auto name=in.name();
         if(name.find('\\')!=std::string::npos)journal.backslashes=true;
-        if(!date){journal.files.erase(name);continue;}
-        in.take(in.word());
+        int version=int(journal.dates.size());
+        journal.changed.insert(version);
+        if(!date){
+            auto old=journal.files.find(name);
+            if(old!=journal.files.end()){
+                if(options.deleted)journal.deleted[name]=std::move(old->second);
+                journal.files.erase(old);
+            }
+            continue;
+        }
+        journal.deleted.erase(name);
+        auto attrSize=in.word();
+        auto attrs=in.take(attrSize);
         auto count=in.word();
         requireArchive(count<=in.remaining()/4);
         auto& file=journal.files[name];
+        file.attrs.assign(attrs,attrSize);file.version=version;
         file.modified=static_cast<std::int64_t>(date);
         auto& ids=file.ids;
         ids.resize(count);
@@ -411,7 +285,8 @@ static Journal readJournal(const fs::path& path,int wanted,std::uintmax_t length
                     if(probe)return result;
                     CountingWriter count;
                     readSegment(d,&count);
-                    result.streaming.push_back({name,count.total});
+                    if(name.empty() && !result.streaming.empty())result.streaming.back().size+=count.total;
+                    else result.streaming.push_back({name,count.total,streamDate(comment)});
                 }else{
                     requireArchive(result.streaming.empty());
                     libzpaq::StringBuffer payload;
@@ -467,36 +342,49 @@ static Journal readJournal(const fs::path& path,int wanted,std::uintmax_t length
 
 // Keep at most the two open panels. Historical snapshots never replace
 // the current listing. Recheck size and mtime before reusing offsets.
-static std::shared_ptr<const Journal> catalog(const fs::path& path,int wanted=0,bool probe=false){
+static void project(Journal&,int,bool);
+static std::shared_ptr<const Journal> catalog(const fs::path& path,int wanted=0,bool probe=false,bool view=true,bool changes=false){
     struct Slot {
         fs::path path;
         fs::file_time_type stamp;
         std::uintmax_t size;
         std::shared_ptr<const Journal> data;
+        std::uint64_t revision=0;int version=0;bool changes=false;
     };
     static thread_local std::array<Slot,2> cache{};
     auto key=fs::absolute(path).lexically_normal();
-    auto size=fs::file_size(path);
+    auto parts=volumes(path);
+    auto size=parts.back().start+parts.back().size;
     auto stamp=fs::last_write_time(path);
-    if(!wanted){
-        for(auto& item:cache)if(item.data && item.path==key && item.size==size && item.stamp==stamp){
+    if(view){
+        for(auto& item:cache)if(item.version==wanted && item.changes==changes && parts.size()==1 && item.revision==generation && item.data && item.path==key && item.size==size && item.stamp==stamp){
             auto hit=item.data;
             if(&item!=&cache[0])std::swap(cache[0],cache[1]);
             return hit;
         }
     }
     auto data=std::make_shared<Journal>(readJournal(path,wanted,size,probe));
-    if(!wanted && (!probe || !data->dates.empty())){
+    if(view && !data->dates.empty())project(*data,wanted,changes);
+    if(view && (!probe || !data->dates.empty())){
         cache[1]=std::move(cache[0]);
-        cache[0]={key,stamp,size,data};
+        cache[0]={key,stamp,size,data,generation,wanted,changes};
     }
     return data;
 }
 
+#include "archive_view.h"
 static bool outputPath(const fs::path& archive,const fs::path& destination,
                        const std::string& name,fs::path& output) {
     fs::path relative;
     if(!safeRelativeName(name,relative))return false;
+    if(name.find(':')!=std::string::npos){
+        auto colon=name.find(':');
+        if(!options.extractAds || colon==0 || colon+1>=name.size() ||
+           name.find_first_of(":/\\",colon+1)!=std::string::npos)return false;
+#ifdef _WIN32
+        if(colon==1 || fs::is_symlink(destination/fs::u8path(name.substr(0,colon))))return false;
+#endif
+    }
     output=destination;
     for(const auto& part:relative){
         output/=part;
@@ -509,9 +397,24 @@ static bool outputPath(const fs::path& archive,const fs::path& destination,
 // Write beside the target so that failed decoding, cancellation and full
 // disks leave an existing file untouched. Keep one stream open for adjacent
 // fragments instead of reopening it for every fragment.
+#include "search_sink.h"
 class StagedFiles {
+    SearchSink* search;
+public:
+    explicit StagedFiles(SearchSink* sink=nullptr):search(sink){}
+private:
     std::map<fs::path,fs::path> directories;
-    struct Target {fs::path path,temp;bool started;};
+#ifdef _WIN32
+    std::map<fs::path,size_t> mainFiles;
+#endif
+    struct Target {
+        fs::path path,temp;
+        bool started;
+        std::int64_t modified=0;
+        std::uint64_t size=0;
+        const Journal::File* record=nullptr;
+        std::vector<std::pair<std::uint64_t,std::array<char,20>>> segments;
+    };
     std::vector<Target> targets;
     std::ofstream out;
     std::vector<char> smallData;
@@ -532,7 +435,7 @@ public:
     }
     // For a single small file keep unverified bytes in memory. Publish via
     // an exclusively created sibling after verification, without a temp directory.
-    void publishSmall(){
+    void stageSmall(){
         auto& target=targets.front();
         auto tmp=target.path.parent_path()/(".zfm-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+".tmp");
         if(tmp==target.path)throw std::runtime_error("Temporary name collision");
@@ -556,14 +459,26 @@ public:
         bool ok=::close(fd)==0 && written==smallData.size();
 #endif
         if(!ok)throw std::runtime_error("Cannot write extracted file");
-        fs::rename(target.temp,target.path);
-        target.temp.clear();
+        target.started=true;
     }
-    size_t add(const fs::path& path,bool small=false){
+    size_t add(const fs::path& path,bool small=false,std::int64_t modified=0){
+#ifdef _WIN32
+        auto leaf=path.filename().wstring();
+        auto colon=leaf.find(L':');
+        if(colon!=std::wstring::npos){
+            auto base=path.parent_path()/leaf.substr(0,colon);
+            auto it=mainFiles.find(base);
+            if(it==mainFiles.end())throw std::runtime_error("Select the base file with its NTFS streams");
+            size_t id=targets.size();
+            targets.push_back({path,targets[it->second].temp.wstring()+leaf.substr(colon),false});
+            return id;
+        }
+        mainFiles.emplace(path,targets.size());
+#endif
         if(small){
             buffered=true;
             fs::create_directories(path.parent_path());
-            targets.push_back({path,{},false});
+            targets.push_back({path,{},false,modified});
             return 0;
         }
         const auto parent=path.parent_path();
@@ -575,10 +490,11 @@ public:
             it=directories.emplace(parent,dir).first;
         }
         size_t id=targets.size();
-        targets.push_back({path,it->second/std::to_string(id),false});
+        targets.push_back({path,it->second/std::to_string(id),false,modified});
         return id;
     }
     void write(size_t id,std::uint64_t at,const char* data,size_t n){
+        if(search){search->write(id,at,data,n);return;}
         if(buffered){
             if(id || at>1024*1024 || n>1024*1024-at)throw std::runtime_error("Invalid small file bounds");
             if(at+n>smallData.size())smallData.resize(size_t(at+n));
@@ -597,16 +513,76 @@ public:
         if(!out)throw std::runtime_error("Cannot write extracted file");
         position=at+n;
     }
-    void commit(){
-        if(buffered){publishSmall();return;}
+    void expect(size_t id,std::uint64_t size,const Journal::File& record){
+        auto& t=targets.at(id);t.size=size;t.record=&record;
+    }
+    void streamSegment(size_t id,std::uint64_t n,const char* digest){
+        auto& t=targets.at(id);
+        t.size+=n;
+        if(options.verifyWritten){
+            t.segments.emplace_back();
+            t.segments.back().first=n;
+            std::memcpy(t.segments.back().second.data(),digest,20);
+        }
+    }
+    std::uint64_t checkBytes()const{
+        std::uint64_t size=0;
+        if(options.verifyWritten)for(auto& t:targets)size+=t.size;
+        return size;
+    }
+    bool commit(const Journal* journal,const ExtractProgress& cancel,std::uint64_t completed){
+        if(buffered)stageSmall();
         close();
         for(size_t i=0;i<targets.size();++i)if(!targets[i].started){
             write(i,0,nullptr,0);close();
         }
+        // Decoder hashes cover input, not seeks, interleaved writes or short output.
+        // Validate every temporary file before publishing the first one.
+        const auto total=completed+checkBytes();
+        std::vector<char> buf;
+        for(const auto& t:targets){
+            if(cancel && cancel(completed,total))return false;
+            if(fs::file_size(t.temp)!=t.size)throw std::runtime_error("Extracted size mismatch: "+utf8Path(t.path));
+            if(!options.verifyWritten)continue;
+            if(buf.empty())buf.resize(256*1024);
+            std::ifstream input(t.temp,std::ios::binary);
+            if(!input)throw std::runtime_error("Cannot verify output: "+utf8Path(t.path));
+            auto check=[&](std::uint64_t length,const std::array<char,20>& expected){
+                libzpaq::SHA1 sha;
+                while(length){
+                    auto n=std::min<std::uint64_t>(length,buf.size());
+                    if(!input.read(buf.data(),n))throw std::runtime_error("Short output read: "+utf8Path(t.path));
+                    sha.write(buf.data(),n);
+                    length-=n;completed+=n;
+                    if(cancel && cancel(completed,total))return false;
+                }
+                if(std::memcmp(sha.result(),expected.data(),20))
+                    throw std::runtime_error("SHA1 mismatch after writing: "+utf8Path(t.path));
+                return true;
+            };
+            if(t.record){
+                for(auto id:t.record->ids){
+                    Id first;
+                    const auto& block=journal->blockFor(id,first);
+                    const auto& f=block.fragments[id-first];
+                    if(!check(f.size,f.sha1))return false;
+                }
+            }else for(auto& segment:t.segments)
+                if(!check(segment.first,segment.second))return false;
+        }
+        // All streams must be closed before setting the base file's timestamp.
+        for(auto& t:targets)zfm::times::restoreDate(t.temp,t.modified);
         for(auto& t:targets){
+#ifdef _WIN32
+            if(t.path.filename().wstring().find(L':')!=std::wstring::npos){t.temp.clear();continue;}
+#endif
             fs::rename(t.temp,t.path);
             t.temp.clear();
         }
+        // Removing a staging directory changes its parent's modification time.
+        for(auto& pair:directories)fs::remove(pair.second);
+        directories.clear();
+        return true;
     }
 };
 
@@ -698,14 +674,32 @@ static RangeResult readStoredRange(FileReader& input,libzpaq::Decompresser& deco
 }
 
 static bool extractJournal(const fs::path& archive,const fs::path& destination,
-        const Journal& journal,const Selection* selected,const ExtractProgress& cancel,bool verify=false){
-    StagedFiles files;
+        const Journal& journal,const Selection* selected,const ExtractProgress& cancel,bool verify=false,SearchSink* search=nullptr){
+    StagedFiles files(search);
     std::map<Id,BlockPlan> jobs;
-    auto schedule=[&](const std::string& target,const std::vector<Id>& ids){
+    std::map<fs::path,std::int64_t> dates;
+    auto schedule=[&](const std::string& name,const std::string& target,const Journal::File& record){
+        const auto& ids=record.ids;
         size_t file=0;
-        if(!verify){
+        if(search)file=search->add(target);
+        else if(!verify){
             fs::path path;
             if(!outputPath(archive,destination,target,path))return false;
+            if(selected && options.directoryDates){
+                // Masks omit directory entries. Only date newly created ancestors
+                // inside the visible selection, never the destination itself.
+                auto parent=path.parent_path();
+                auto source=fs::u8path(name).parent_path();
+                auto relative=fs::u8path(target).parent_path();
+                while(!relative.empty() && !source.empty() && !fs::exists(parent)){
+                    auto dir=journal.files.find(source.generic_u8string()+"/");
+                    if(dir!=journal.files.end())dates.emplace(parent,dir->second.modified);
+                    parent=parent.parent_path();
+                    relative=relative.parent_path();
+                    source=source.parent_path();
+                }
+            }
+            if(target.back()=='/' && options.directoryDates)dates[path]=record.modified;
             if(target.back()=='/'){fs::create_directories(path);return true;}
             bool small=selected && selected->size()==1;
             if(small){
@@ -717,7 +711,7 @@ static bool extractJournal(const fs::path& archive,const fs::path& destination,
                     if(size>1024*1024){small=false;break;}
                 }
             }
-            file=files.add(path,small);
+            file=files.add(path,small,record.modified);
         }
         std::uint64_t offset=0;
         for(auto id:ids){
@@ -726,16 +720,17 @@ static bool extractJournal(const fs::path& archive,const fs::path& destination,
             jobs[first][id-first].push_back({file,offset});
             offset+=block.fragments[id-first].size;
         }
+        if(!search && !verify)files.expect(file,offset,record);
         return true;
     };
     if(selected){
         for(const auto& [name,target]:*selected){
             auto it=journal.files.find(name);
-            if(it==journal.files.end() || (cancel && cancel(0,0)) || !schedule(target,it->second.ids))return false;
+            if(it==journal.files.end() || (cancel && cancel(0,0)) || !schedule(name,target,it->second))return false;
         }
     }else{
         for(auto& [name,file]:journal.files)
-            if((cancel && cancel(0,0)) || !schedule(name,file.ids))return false;
+            if((cancel && cancel(0,0)) || !schedule(name,name,file))return false;
     }
     // Work includes the mandatory prefix of a solid block, even when
     // the selected file itself occupies only the last few bytes.
@@ -744,6 +739,7 @@ static bool extractJournal(const fs::path& archive,const fs::path& destination,
         const auto& fragments=journal.blocks.at(first).fragments;
         for(size_t i=0;i<=plan.rbegin()->first;++i)total+=fragments[i].size;
     }
+    const auto workload=total+files.checkBytes();
     FileReader input(archive);
     for(auto& [first,plan]:jobs){
         const auto& block=journal.blocks.at(first);
@@ -792,14 +788,15 @@ static bool extractJournal(const fs::path& archive,const fs::path& destination,
         }
         decoder.setOutput(&sink);
         while(!sink.done()){
-            if(cancel && cancel(completed+sink.bytes(),total))return false;
+            if(cancel && cancel(completed+sink.bytes(),workload))return false;
             if(!decoder.decompress(16384) && !sink.done())return false;
         }
         if(!pending.data.empty())journal.window=std::move(pending);
         completed+=sink.bytes();
     }
-    if(cancel && cancel(completed,total))return false;
-    files.commit();
+    if(cancel && cancel(completed,workload))return false;
+    if(!files.commit(&journal,cancel,total))return false;
+    for(auto it=dates.rbegin();it!=dates.rend();++it)zfm::times::restoreDate(it->first,it->second);
     return true;
 }
 
@@ -822,9 +819,16 @@ bool listEntries(const fs::path& archive,std::vector<Entry>& entries){
     return true;
 }
 
-bool listDirectory(const fs::path& archive,const std::string& prefix,std::vector<Entry>& entries){
-    auto index=catalog(archive);
+bool listDirectory(const fs::path& archive,const std::string& location,std::vector<Entry>& entries){
     entries.clear();
+    if(options.all && location.empty()){
+        auto dirs=folders(*catalog(archive));
+        for(auto& pair:dirs)entries.push_back({pair.first+"/",0});
+        if(!entries.empty())return true;
+    }
+    auto view=resolveView(archive,location);
+    auto prefix=location.substr(view.prefix.size());
+    auto index=catalog(archive,view.version,false,true,view.changes);
     const auto& files=index->files;
     const auto rooted=files.lower_bound("/");
     if(index->backslashes || index->dates.empty() || (rooted!=files.end() && rooted->first.front()=='/')){
@@ -872,9 +876,22 @@ bool list(const fs::path& archive,std::vector<std::string>& names){
 }
 
 // Lookup one name or a subtree without building the entire panel listing.
-std::vector<std::string> selectNames(const fs::path& archive,const std::string& prefix,
+std::vector<std::string> selectNames(const fs::path& archive,const std::string& location,
                                      const std::vector<std::string>& roots){
-    auto index=catalog(archive);
+    if(options.all && location.empty() && !roots.empty()){
+        auto dirs=folders(*catalog(archive));
+        if(!dirs.empty()){
+            std::vector<std::string> selected;
+            for(const auto& name:roots){
+                auto part=selectNames(archive,dirs.at(name).prefix,{});
+                selected.insert(selected.end(),part.begin(),part.end());
+            }
+            return selected;
+        }
+    }
+    auto view=resolveView(archive,location);
+    auto prefix=location.substr(view.prefix.size());
+    auto index=catalog(archive,view.version,false,true,view.changes);
     std::vector<std::string> names;
     if(index->backslashes || index->dates.empty()){
         std::set<std::string> wanted(roots.begin(),roots.end());
@@ -901,12 +918,13 @@ std::vector<std::string> selectNames(const fs::path& archive,const std::string& 
             subtree(path+"/");
         }
     }
+    if(!view.prefix.empty())for(auto& path:names)path=view.prefix+path;
     return names;
 }
-bool verify(const fs::path& archive){
-    auto index=catalog(archive);
+bool verify(const fs::path& archive,const ExtractProgress& cancel){
+    auto index=catalog(archive,0,false,false);
     if(index->dates.empty())return !index->streaming.empty();
-    return extractJournal(archive,{},*index,nullptr,{},true);
+    return extractJournal(archive,{},*index,nullptr,cancel,true);
 }
 
 class StreamSink final:public libzpaq::Writer {
@@ -915,6 +933,7 @@ class StreamSink final:public libzpaq::Writer {
     std::uint64_t offset=0;
 public:
     StreamSink(StagedFiles& f,size_t id):files(f),file(id){}
+    void finish(std::uint64_t size,const char* digest){files.streamSegment(file,size,digest);}
     void put(int c)override{char b=static_cast<char>(c);write(&b,1);}
     void write(const char* data,int n)override{
         files.write(file,offset,data,n);
@@ -932,17 +951,18 @@ static bool extractStream(const fs::path& archive,const fs::path& destination,
     libzpaq::Decompresser d;
     d.setInput(&input);
     int block=0;
+    std::unique_ptr<StreamSink> writer;
     while(d.findBlock()){
         ++block;
         libzpaq::StringBuffer fn,comment;
         while(d.findFilename(&fn)){
             const std::string name(fn.c_str(),fn.size());
             d.readComment(&comment);
-            std::unique_ptr<StreamSink> writer;
-            if((!wanted || block==wanted) && (!selected || selected->count(name))){
+            if(!name.empty())writer.reset();
+            if(!name.empty() && (!wanted || block==wanted) && (!selected || selected->count(name))){
                 fs::path path;
                 if(!outputPath(archive,destination,selected?selected->at(name):name,path))return false;
-                writer=std::make_unique<StreamSink>(files,files.add(path));
+                writer=std::make_unique<StreamSink>(files,files.add(path,false,streamDate(comment)));
                 found.insert(name);
             }
             libzpaq::SHA1 hash;
@@ -951,14 +971,17 @@ static bool extractStream(const fs::path& archive,const fs::path& destination,
             char sum[21]{};
             d.readSegmentEnd(sum);
             d.setSHA1(nullptr);d.setOutput(nullptr);
-            if(sum[0] && std::memcmp(hash.result(),sum+1,20))return false;
+            const auto length=hash.usize();
+            const auto digest=hash.result();
+            if(sum[0] && std::memcmp(digest,sum+1,20))return false;
+            if(writer)writer->finish(length,digest);
             fn.reset();comment.reset();
         }
-        if(wanted && block==wanted)break;
+        // A selected stream may continue into anonymous segments in later blocks.
+        if(wanted && block>wanted && !writer)break;
     }
     if(found.empty() || (selected && found.size()!=selected->size()) || (cancel && cancel(0,0)))return false;
-    files.commit();
-    return true;
+    return files.commit(nullptr,cancel,archiveSize);
 }
 
 static bool extractImpl(const fs::path& archive,const fs::path& destination,
@@ -972,7 +995,22 @@ bool extract(const fs::path& archive, const fs::path& destination,const ExtractP
 }
 
 bool extractSelected(const fs::path& archive, const fs::path& destination,
-                     const std::vector<std::string>& names, const std::string& prefix,const ExtractProgress& cancel) {
+                     const std::vector<std::string>& names, const std::string& prefix,const ExtractProgress& cancel,bool browsing) {
+    if(browsing && options.all && !folders(*catalog(archive)).empty()){
+        std::map<std::string,Selection> groups;
+        for(auto& name:names){
+            if(name.compare(0,prefix.size(),prefix) || name.size()<=prefix.size())return false;
+            auto slash=name.find('/');
+            if(slash==std::string::npos)return false;
+            groups[name.substr(0,slash+1)][name.substr(slash+1)]=name.substr(prefix.size());
+        }
+        for(auto& [label,selected]:groups){
+            auto v=resolveView(archive,label);
+            auto journal=catalog(archive,v.version,false,true,v.changes);
+            if(!extractJournal(archive,destination,*journal,&selected,cancel))return false;
+        }
+        return !groups.empty();
+    }
     std::map<std::string,std::string> selected;
     for(const auto& name:names){
         auto path=name;
@@ -1038,29 +1076,61 @@ bool add(const fs::path& archive, const fs::path& source, int compressionLevel) 
 
 bool add(const fs::path& archive, const fs::path& source, int compressionLevel,
          const std::string& archiveName) {
-    if(!fs::is_regular_file(source)||(fs::exists(archive)&&fs::equivalent(source,archive)))return false;
-    // WCX uses indexed JIDAC transactions.  Keep the same on-disk contract so
-    // the WCX reader can obtain names, dates, attributes and exact sizes
-    // without scanning streaming segments.
-    const auto name=archiveName.empty()?utf8Path(source.filename()):archiveName;
-    fs::path relative;
-    if(!safeRelativeName(name,relative) || name.find('\0')!=std::string::npos)return false;
-    if(!fs::exists(archive)){
+    Stats stats;
+    return pack(archive,{{source,archiveName.empty()?utf8Path(source.filename()):archiveName}},compressionLevel,stats);
+}
+#include "archive_pack.h"
+
+bool pack(const fs::path& archive,const std::vector<Source>& files,int level,Stats& stats,
+          const ExtractProgress& cancel,int rollback){
+    if(files.empty() && rollback==0)return false;
+    PackLock lock(archive);
+    if(fs::exists(archive) && catalog(archive,0,true,false)->dates.empty()){
+        if(rollback || encrypted(archive) || volumes(archive).size()!=1)return false;
+        auto stamp=fs::last_write_time(archive);
+        auto length=fs::file_size(archive);
         zfm::StagingDirectory stage(archive);
-        const auto created=stage.path()/"new.zpaq";
-        if(!appendJidacTransaction(created,source,compressionLevel,name,{}))return false;
-        if(fs::exists(archive))return false;
-        fs::rename(created,archive);
-        return true;
+        auto content=stage.path()/"files",rebuilt=stage.path()/"converted";
+        fs::create_directory(content);
+        if(!extractImpl(archive,content,nullptr,cancel))return false;
+        std::vector<Source> all;
+        for(auto& item:fs::recursive_directory_iterator(content))if(item.is_regular_file())
+            all.push_back({item.path(),item.path().lexically_relative(content).generic_u8string()});
+        Stats previous;
+        if(!transaction(rebuilt,all,level,previous,cancel,0,{}) ||
+           !transaction(rebuilt,files,level,stats,cancel,0,{}) ||
+           fs::last_write_time(archive)!=stamp || fs::file_size(archive)!=length)return false;
+#ifndef _WIN32
+        fs::permissions(rebuilt,fs::status(archive).permissions() & fs::perms::mask);
+#endif
+        std::error_code ec;
+        fs::rename(rebuilt,archive,ec);return !ec;
     }
-    const auto state=scanJidacState(archive);
-    if(!state.jidac)return convertStreamingAndAdd(archive,source,compressionLevel,name);
-    return appendJidacTransaction(archive,source,compressionLevel,name,state);
+    return transaction(archive,files,level,stats,cancel,rollback,{});
+}
+std::vector<std::string> search(const fs::path& archive,const std::string& query,const ExtractProgress& cancel){
+    std::vector<std::string> results;
+    if(query.empty())return results;
+    auto index=catalog(archive);
+    if(index->dates.empty())throw std::runtime_error("Search requires an indexed archive");
+    if(query.size()>65536)throw std::runtime_error("Search text too long");
+    SearchSink sink(query);
+    if(!extractJournal(archive,{},*index,nullptr,cancel,false,&sink))return {};
+    return sink.results();
+}
+bool removeEntries(const fs::path& archive,const std::vector<std::string>& names){
+    if(names.empty() || !fs::exists(archive))return false;
+    PackLock lock(archive);Stats stats;
+    auto raw=catalog(archive,0,false,false);
+    std::map<std::string,std::string> paths;
+    for(auto& [name,file]:raw->files)if(!paths.emplace(portable(name),name).second)return false;
+    std::vector<std::string> keysToRemove;
+    for(auto& name:names){
+        auto it=paths.find(name);
+        if(it==paths.end())return false;
+        keysToRemove.push_back(it->second);
+    }
+    return transaction(archive,{},0,stats,{},0,keysToRemove);
 }
 
 } // namespace zfm::archive
-
-
-
-
-
