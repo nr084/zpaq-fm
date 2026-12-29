@@ -1239,19 +1239,22 @@ void showHelp(const std::vector<HelpTopic>& topics,bool ru,const std::string& ba
 
 int describedSelect(const std::string& title,const std::string& subtitle,
                     const std::vector<DescribedItem>& items,int initial,
-                    const std::function<void()>& redraw){
+                    const std::function<void()>& redraw,bool horizontal){
     beginModal();
     const int count=int(items.size());
     if(!count)return -1;
+    horizontal=horizontal && count==2;
     int current=std::clamp(initial,0,count-1),first=0,helpRows=0;
     std::pair<int,int> previous{};
     std::vector<std::vector<std::string>> descriptions;
     const std::string panel="\x1b[0;47;30m",help="\x1b[0;107;30m";
     for(;;){
         const auto size=terminalSize();
-        const int box=std::min(58,size.first-2),inner=box-2,content=inner-2;
+        const int available=std::min(58,size.first-2);
+        const int box=horizontal && available%2==0?available-1:available;
+        const int inner=box-2,content=inner-2,half=(inner-1)/2;
         if(size!=previous){
-            redraw();
+            if(redraw)redraw();
             previous=size;
             descriptions.clear();
             helpRows=2;
@@ -1260,7 +1263,7 @@ int describedSelect(const std::string& title,const std::string& subtitle,
                 helpRows=std::max(helpRows,int(descriptions.back().size()));
             }
         }
-        const int visible=std::min(count,std::max(1,size.second-helpRows-4));
+        const int visible=horizontal?1:std::min(count,std::max(1,size.second-helpRows-4));
         first=std::clamp(first,std::max(0,current-visible+1),std::min(current,count-visible));
         const int x=(size.first-box)/2+1,y=(size.second-visible-helpRows-4)/2+1;
         auto at=[&](int row){
@@ -1272,7 +1275,15 @@ int describedSelect(const std::string& title,const std::string& subtitle,
                    <<pad(trimWidth(text,content,false),content)<<style<<"\x1b[90m │";
         };
         paint()<<at(0)<<dialogHeading(box,title,panel);
-        for(int i=0;i<visible;++i)
+        if(horizontal){
+            paint()<<at(1)<<panel<<"\x1b[90m│";
+            for(int i=0;i<2;++i){
+                auto label=trimWidth(items[i].label,half,false);
+                int gap=half-int(textWidth(label));
+                paint()<<(i==current?dialogButtonSelected:panel)<<std::string(gap/2,' ')<<label
+                       <<std::string(gap-gap/2,' ')<<panel<<"\x1b[90m│";
+            }
+        }else for(int i=0;i<visible;++i)
             line(i+1,panel,items[first+i].label,first+i==current);
         paint()<<at(visible+1)<<panel<<"\x1b[90m└"<<rule(inner)<<"┘";
         paint()<<at(visible+2)<<dialogHeading(box,subtitle,help);
@@ -1283,12 +1294,16 @@ int describedSelect(const std::string& title,const std::string& subtitle,
         const int c=readKey();
         if(c==27||c==keyF10)return -1;
         if(c==13)return current;
-        if(c==keyUp||c==keyDown)current=menuStep(current,count,c==keyUp?-1:1);
+        if(horizontal && (c==keyLeft||c==keyRight||c==9))current=1-current;
+        else if(c==keyUp||c==keyDown)current=menuStep(current,count,c==keyUp?-1:1);
         else if(c==keyHome||c==keyPageUp)current=0;
         else if(c==keyEnd||c==keyPageDown)current=count-1;
         else if(c>=keyMouse && c<keyResize){
             const int v=c-keyMouse,mx=v&4095,r=(v>>12)-y-1;
-            if(mx>x && mx<x+box-1 && r>=0 && r<visible)current=first+r;
+            if(mx>x && mx<x+box-1 && r>=0 && r<visible){
+                if(!horizontal)current=first+r;
+                else if(mx!=x+half+1)current=mx<x+half+1?0:1;
+            }
         }
     }
 }
@@ -1498,40 +1513,6 @@ SortChoice sortDialog(const std::string& title, const std::vector<std::string>& 
                 if(mx>=okX && mx<okX+int(textWidth(ok)))return {selected,reverse};
                 if(mx>=cancelX && mx<cancelX+int(textWidth(cancel)))return {-1,false};
             }
-        }
-    }
-}
-
-int horizontalPair(const std::string& title, const std::string& left,
-                   const std::string& right, int initial) {
-    beginModal();
-    int current=std::clamp(initial,0,1);
-    const int preferred=std::max(40,2*int(std::max(textWidth(left),textWidth(right)))+11);
-    for(;;){
-        const auto [width,height]=terminalSize();
-        const int cells=(std::min(width-4,preferred)-3)/2;
-        const int box=2*cells+3;
-        const int x=(width-box)/2+1,y=std::max(1,(height-3)/2+1);
-        auto at=[&](int row){return "\x1b["+std::to_string(y+row)+";"+std::to_string(x)+"H";};
-        auto option=[&](const std::string& name,int index){
-            auto label=trimWidth(name,cells-2,false);
-            int space=cells-int(textWidth(label));
-            return std::string(index==current?dialogButtonSelected:dialogBackground)+
-                   std::string(space/2,' ')+label+std::string(space-space/2,' ');
-        };
-
-        const auto border=std::string("\x1b[0m")+dialogBackground+borderStyle(dialogBackground);
-        paint()<<at(0)<<dialogHeading(box,title)
-               <<at(1)<<border<<"│"<<option(left,0)<<border<<"│"<<option(right,1)<<border<<"│"
-               <<at(2)<<border<<"└"<<rule(cells)<<"┴"<<rule(cells)<<"┘\x1b[0m"<<std::flush;
-        const int c=readKey();
-        if(c==27||c==keyF10)return -1;
-        if(c==13)return current;
-        if(c==keyLeft||c==keyRight||c==keyUp||c==keyDown||c=='\t')current=1-current;
-        if(c>=keyMouse && c<keyResize){
-            const int mouse=c-keyMouse,col=(mouse&4095)-x;
-            if((mouse>>12)==y+1 && col>0 && col<box-1 && col!=cells+1)
-                return col<cells+1?0:1;
         }
     }
 }

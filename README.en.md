@@ -32,7 +32,7 @@ Version 1.1 lets you save a large folder in one snapshot, keep using both panels
 - **Writes and timestamps** — FM checks the size of staged files before replacement. Optional SHA1 readback and directory modification time restoration are available. Regular copies preserve subsecond precision where supported.
 - **Checksums** — Press Enter on a list or enter *.sha;*.sfv through F9. The live report shows algorithms, matches, mismatches and reasons for skipped checks. Press F2 to isolate issues.
 - **Inside archives** — Search for case-sensitive UTF-8 text, read multipart sets and configure NTFS alternate data streams on Windows. F3 previews files up to 10 MiB.
-- **Settings and help** — F9 → Settings gives direct access to ZPAQ packing, encryption, history, extraction and background jobs. Set a password for the session or enter one for each new archive. Clicking a menu item highlights the selected command before its dialog opens. F7 selects the new folder without opening it. After F8 deletes the current item, the cursor moves to the next remaining row or to the previous one at the end of the list. Import a WCX zpaq.ini profile, verify extracted files and restore directory timestamps. F1 covers archive commands, background jobs and checksums.
+- **Settings and help** — F9 → Settings gives direct access to ZPAQ packing, encryption, history, extraction and background jobs. A box below the list explains each setting. Set a password for the session or enter one for each new archive. Clicking a menu item highlights the selected command before its dialog opens. F7 selects the new folder without opening it. After F8 deletes the current item, the cursor moves to the next remaining row or to the previous one at the end of the list. Import a WCX zpaq.ini profile, verify extracted files and restore directory timestamps. F1 covers archive commands, background jobs and checksums.
 
 ![Verifying SHA1 and CRC32 across four lists](docs/images/checksums-en.png)
 
@@ -117,7 +117,7 @@ Windows stores zfm.ini next to the executable. Linux uses the program directory 
 
 ## ZPAQ options in 1.1
 
-Open F9 → Settings and choose a ZPAQ section. Choose a row with the arrow keys and press Enter. Settings are saved in zfm.ini. Place zpaq.ini beside the profile to import WCX defaults. Saved FM settings take priority. To import explicitly, run zfm --import-wcx zpaq.ini.
+Open F9 → Settings and choose a ZPAQ section. The Setting description box below the list explains what the selected option changes. Click a row or use the arrow keys, then press Enter to change its value. Settings are saved in zfm.ini. Place zpaq.ini beside the profile to import WCX defaults. Saved FM settings take priority. To import explicitly, run zfm --import-wcx zpaq.ini.
 
 - Packing. F2 writes the selection as one snapshot, including empty directories. Large files are split into blocks. Automatic block sizes are 16 MiB for levels 0–1 and 64 MiB otherwise. Enable content comparison if files may change without a change in size or timestamp.
 - History. Enable all versions and open an archive. Folders use version numbers or UTC dates. They show changes by default. Enable full snapshots to restore the complete tree. Optional folders show the latest state and a custom version. F8 in normal view records a deletion. Earlier snapshots remain available. Ordinary F2 updates preserve other entries. Choosing an earlier base version undoes later changes in a new snapshot after confirmation.

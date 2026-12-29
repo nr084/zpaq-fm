@@ -21,12 +21,21 @@ static bool enterPassword(const fs::path& path,bool create){
             (ru?"Пароли не совпадают":"Passwords do not match"));
     }
 }
-static void encryptionDialog(){
+static const char* settingHelpTitle(){return russian()?"Описание параметра":"Setting description";}
+static void encryptionDialog(const std::function<void()>& redraw={}){
     const bool ru=russian();
     const int mode=!enabled("Encrypt")?0:zfm::archive::newArchivePasswordSet()?2:1;
-    const auto choices=ru?std::vector<std::string>{"Без шифрования","Запрашивать пароль при создании","Задать пароль до выхода..."}:
-        std::vector<std::string>{"No encryption","Ask when creating an archive","Set password until exit..."};
-    int n=zfm::console::select(ru?"Новые архивы ZPAQ":"New ZPAQ archives",choices,themePanel(),mode,{},false,true);
+    using Items=std::vector<zfm::console::DescribedItem>;
+    auto choices=ru?Items{
+        {"Без шифрования","Новые архивы можно открыть без пароля. Пароль сеанса будет сброшен. Защита старых архивов не изменится."},
+        {"Запрашивать пароль при создании","При создании каждого архива введите пароль дважды. Так у разных архивов могут быть разные пароли."},
+        {"Задать пароль до выхода...","Введите пароль и повторите его. Он будет действовать для всех новых архивов до выхода из программы."}
+    }:Items{
+        {"No encryption","New archives open without a password. Clears the session password. Existing archives keep their protection."},
+        {"Ask when creating an archive","Enter a password twice for each new archive. This lets you use different passwords for different archives."},
+        {"Set password until exit...","Enter and confirm one password for all new archives. The program forgets it when you quit."}
+    };
+    int n=zfm::console::describedSelect(ru?"Новые архивы ZPAQ":"New ZPAQ archives",settingHelpTitle(),choices,mode,redraw);
     if(n<0)return;
     if(n==2){
         if(!enterPassword({},true))return;
@@ -52,12 +61,16 @@ struct ReleasePassword {
         try{if(!path.empty())zfm::archive::forget(path);}catch(...){}
     }
 };
-static unsigned estimateMiB(){
+static unsigned estimateMiB(int block=-1){
     auto opts=currentOptions();
     const int level=configuredLevel();
-    const int bits=opts.block==255?(level<2?4:6):int(opts.block);
+    if(block<0)block=int(opts.block);
+    const int bits=block==255?(level<2?4:6):block;
     static constexpr unsigned minimum[]={64,128,450,450,550,850,554};
     return opts.threads*std::max(minimum[level],(1u<<bits)*(level>=4?12:8));
+}
+static std::string memoryHint(int block=-1){
+    return (russian()?"Память ≈ ":"Memory ≈ ")+std::to_string(estimateMiB(block))+(russian()?" МиБ.":" MiB.");
 }
 static std::string archiveSettingLabel(const ArchiveSetting& item){
     const auto& value=gSettings.plugin.at(item.id);
@@ -92,20 +105,15 @@ static void archiveSettingsDialog(Panel& left,Panel& right,int active,int group)
         std::vector<std::string>{"ZPAQ · Packing","ZPAQ · History","ZPAQ · Extraction","ZPAQ · Background jobs"};
     int choice=0;
     for(;;){
-        std::vector<std::string> names;
+        std::vector<zfm::console::DescribedItem> names;
         std::vector<const ArchiveSetting*> items;
         for(auto& item:archiveSettings)if(visibleSetting(item,group)){
-            items.push_back(&item);names.push_back(archiveSettingLabel(item));
+            items.push_back(&item);
+            std::string hint=ru?item.helpRu:item.helpEn;
+            if(item.kind==ArchiveSetting::block)hint+=" "+memoryHint();
+            names.push_back({archiveSettingLabel(item),hint});
         }
-        std::vector<bool> disabled(names.size(),false);
-        int hintColor=-1;
-        if(group==0){
-            auto estimate=estimateMiB();
-            names.push_back((ru?"Память ≈ ":"Memory ≈ ")+std::to_string(estimate)+" MiB");
-            disabled.push_back(true);
-            hintColor=estimate>=1024?0x0000aa:0x663300;
-        }
-        choice=zfm::console::select(groups[group],names,themePanel(),choice,disabled,false,true,hintColor,redraw);
+        choice=zfm::console::describedSelect(groups[group],settingHelpTitle(),names,choice,redraw);
         if(choice<0)break;
         auto& item=*items.at(choice);
         auto& value=gSettings.plugin.at(item.id);
@@ -118,19 +126,28 @@ static void archiveSettingsDialog(Panel& left,Panel& right,int active,int group)
             if(!validOption(item,edited)){errorMsg(groups[group],ru?"Недопустимое значение":"Invalid value");continue;}
             value=edited;
         }else{
-            std::vector<std::string> labels,values;
+            std::vector<zfm::console::DescribedItem> labels;
+            std::vector<std::string> values;
             int first=0,last=9;
             if(item.kind==ArchiveSetting::block){
-                labels.push_back(ru?"Авто":"Auto");values.push_back("255");
+                labels.push_back({ru?"Авто":"Auto",(ru?"Размер зависит от уровня сжатия. ":"The compression level determines the block size. ")+memoryHint(255)});values.push_back("255");
                 last=sizeof(void*)==4?6:9;
             }
             for(int n=first;n<=last;++n){
                 if(item.kind==ArchiveSetting::digits && n==1)continue;
-                labels.push_back(item.kind==ArchiveSetting::block?std::to_string(1<<n)+" MiB":n?"part"+std::string(n-1,'0')+"1.zpaq":(ru?"Выкл.":"Off"));
+                if(item.kind==ArchiveSetting::block){
+                    labels.push_back({std::to_string(1<<n)+(ru?" МиБ":" MiB"),memoryHint(n)+" "+(ru?item.helpRu:item.helpEn)});
+                }else if(n==0){
+                    labels.push_back({ru?"Выкл.":"Off",ru?"Открывает каждый файл отдельно, даже если его имя заканчивается числом.":"Opens each file separately, even if its name ends in a number."});
+                }else{
+                    const std::string prefix="part"+std::string(n-1,'0');
+                    labels.push_back({prefix+"1.zpaq",(ru?"Откройте ":"Open ")+prefix+"1.zpaq"+
+                        (ru?". Следующая часть — ":". The next part is ")+prefix+"2.zpaq."});
+                }
                 values.push_back(std::to_string(n));
             }
             auto pos=std::find(values.begin(),values.end(),value);
-            int n=zfm::console::select(ru?item.ru:item.en,labels,themePanel(),pos==values.end()?0:int(pos-values.begin()),{},false,true,-1,redraw);
+            int n=zfm::console::describedSelect(ru?item.ru:item.en,settingHelpTitle(),labels,pos==values.end()?0:int(pos-values.begin()),redraw);
             if(n<0)continue;
             value=values[n];
         }

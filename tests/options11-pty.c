@@ -23,7 +23,10 @@ static void session(int width,const char *lang){
         execl("/zfm","zfm",NULL);
         _exit(88);
     }
-    const char *seq[]={"","\033[20~\033[C\033[C\033[C","\033[B\033[B\r","\033","\033[B","\r","\033","\033[B\r","\033","\033[B\r","\033","\033[B\r","\033","\033","\033[21~"};
+    char mouse[64];
+    // Row 14 is inside the packing list at all three widths.
+    snprintf(mouse,sizeof(mouse),"\033[<0;%d;14M",width/2);
+    const char *seq[]={"","\033[20~\033[C\033[C\033[C","\033[B\033[B\r",mouse,"\033[A","\033","\033[B","\r","\033","\033[B\r","\033","\033[B\r","\033","\033[B\r","\033","\033","\033[21~"};
     for(size_t i=0;i<sizeof(seq)/sizeof(*seq);++i){
         struct pollfd f={fd,POLLIN,0};
         char data[65536];int used=0,n;

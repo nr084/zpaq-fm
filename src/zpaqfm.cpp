@@ -1084,6 +1084,10 @@ static std::vector<std::string> settingsLabels(){
     return labels;
 }
 static void configurationDialog(Panel& left,Panel& right,int active,SettingAction choice){
+    const auto redraw=[&]{
+        const auto [width,height]=terminalSize();
+        drawDesktop(left,right,active,width,height,-1);
+    };
     using A=SettingAction;
     switch(choice){
         case A::Rule:return;
@@ -1091,14 +1095,16 @@ static void configurationDialog(Panel& left,Panel& right,int active,SettingActio
         case A::History:return archiveSettingsDialog(left,right,active,1);
         case A::Extract:return archiveSettingsDialog(left,right,active,2);
         case A::Jobs:return archiveSettingsDialog(left,right,active,3);
-        case A::Encryption:return encryptionDialog();
+        case A::Encryption:return encryptionDialog(redraw);
         case A::About:return about();
         case A::Save:return saveSettings();
         default:break;
     }
     if(choice==A::Engine){
-        int n=zfm::console::horizontalPair(russian()?"Движок упаковки":"Packing engine",
-            "ZPAQ 7.15","zpaqfranz 66.1",gSettings.engine=="franz"?1:0);
+        int n=zfm::console::describedSelect(russian()?"Движок упаковки":"Packing engine",settingHelpTitle(),{
+            {"ZPAQ 7.15",russian()?"Классический движок с уровнями от 0 до 5. Оставьте его, если не уверены в выборе.":"The classic engine offers levels 0 to 5. Choose this if you are unsure."},
+            {"zpaqfranz 66.1",russian()?"Добавляет уровень 6 для сжатия структурированных данных. Выбор движка не влияет на распаковку.":"Adds level 6 for structured data. The choice of packing engine does not affect extraction."}
+        },gSettings.engine=="franz"?1:0,redraw,true);
         if(n>=0)gSettings.engine=n==0?"classic":"franz";
     }
     else if(choice==A::Theme){
@@ -1130,10 +1136,7 @@ static void configurationDialog(Panel& left,Panel& right,int active,SettingActio
             "К методу 4 добавлены контексты для структурированных данных. Архив может получиться меньше, но сжатие займёт больше времени.":
             "Extends method 4 with extra contexts for structured data. It can produce smaller archives at the cost of slower compression."});
         const int n=zfm::console::describedSelect(russian()?"Уровень сжатия":"Compression level",
-            russian()?"Описание метода":"Method description",levels,configuredLevel(),[&]{
-                const auto [width,height]=terminalSize();
-                drawDesktop(left,right,active,width,height,-1);
-            });
+            russian()?"Описание метода":"Method description",levels,configuredLevel(),redraw);
         if(n>=0)gSettings.plugin["CompressionLevel"]=std::to_string(n);
     }
     else if(choice==A::Checksum){

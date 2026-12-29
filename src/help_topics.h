@@ -224,6 +224,7 @@ Search is available directly from the Command menu.)help"},
 При отмене упаковки из панелей незавершённое обновление отбрасывается.
 
 F9 → Настройки
+Внизу окна «Описание параметра» показывает, что изменит выбранная настройка. Выберите строку мышью или стрелками и нажмите Enter, чтобы изменить значение.
 Выберите цветовую схему и язык интерфейса. «Сохранить настройки» записывает профиль zfm.ini. В «О программе» показаны версии движков и сборки.
 
 Z-PAQ File Manager (ZPAQ-fm) · © nr084
@@ -233,6 +234,7 @@ Enable background packing and extraction. Press B or choose Command → Backgrou
 Cancelling packing from the panels discards the unfinished update.
 
 F9 → Settings
+The Setting description box below the list explains what the selected option changes. Click a row or use the arrow keys, then press Enter to change its value.
 Choose the color scheme and interface language. Save settings writes the zfm.ini profile. About shows the engine versions and build information.
 
 Z-PAQ File Manager (ZPAQ-fm) · © nr084

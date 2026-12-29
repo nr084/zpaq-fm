@@ -25,14 +25,29 @@ int main(int argc,char** argv){
         std::abort();
     };
     for(auto id:{"Threads","KeepDeletedFiles","VersionsDateString","UntilVersion","BackgroundOpWarning","Color1","StoreDriveLetters"})assert(!visible(id));
+    int described=0;
+    for(const auto& item:archiveSettings)if(item.group>=0){
+        assert(*item.helpRu && *item.helpEn);
+        assert(std::string(item.helpRu)!=item.helpEn);
+        ++described;
+    }
+    assert(described==26);
     for(auto width:{40,91,160}){
         testWidth=width;gSettings.lang=width==160?"en":"ru";
-        for(auto n:{2,4,5,6}){
+        for(auto n:{0,1,2,4,5,6}){
             keys.clear();for(int i=0;i<n;++i)keys.push_back(keyDown);
             keys.insert(keys.end(),{13,27,27});
             topMenu(l,r,0,3);assert(keys.empty());
         }
     }
+    keys={13,keyDown,13,27};archiveSettingsDialog(l,r,0,0);
+    assert(currentOptions().block==0);
+    keys={keyEnd,13,keyDown,13,27};archiveSettingsDialog(l,r,0,2);
+    assert(currentOptions().digits==2);
+    keys={keyRight,13};configurationDialog(l,r,0,SettingAction::Engine);
+    assert(gSettings.engine=="franz");
+    keys={keyLeft,13};configurationDialog(l,r,0,SettingAction::Engine);
+    assert(gSettings.engine=="classic");
     keys={13,keyDown,13,27};archiveSettingsDialog(l,r,0,1);
     assert(visible("VersionsDateString"));
     keys={13,27};archiveSettingsDialog(l,r,0,1);

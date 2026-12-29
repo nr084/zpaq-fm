@@ -122,7 +122,7 @@ FormResult form(const std::string& title, const std::string& prompt,
 struct DescribedItem { std::string label, description; };
 int describedSelect(const std::string& title,const std::string& subtitle,
                     const std::vector<DescribedItem>& items,int initial,
-                    const std::function<void()>& redraw);
+                    const std::function<void()>& redraw,bool horizontal=false);
 
 struct ChecksumChoice {
     int algorithm=-1;
@@ -135,9 +135,6 @@ struct SortChoice { int index; bool reverse; };
 SortChoice sortDialog(const std::string& title, const std::vector<std::string>& choices,
                       const std::string& reverseLabel, const std::string& cancelLabel,
                       SortChoice initial);
-
-int horizontalPair(const std::string& title, const std::string& left,
-                   const std::string& right, int initial);
 
 bool confirm(const std::string& title, const std::string& prompt,
              const std::string& yes, const std::string& no);
