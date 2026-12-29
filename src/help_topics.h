@@ -147,96 +147,90 @@ Inside an archive, F3 previews a file up to 10 MiB. To edit it, extract it, edit
 F9 → Настройки → Движок упаковки
 ZPAQ 7.15 поддерживает уровни 0–5. Уровень 0 оставляет дедупликацию без сжатия. Для метода 6 (m4.5) выберите zpaqfranz. Подсказка к каждому методу есть в «Уровень сжатия».
 
-Параметры ZPAQ → Упаковка
-Число потоков и размер блока влияют на расход памяти. Чтобы защитить новый архив, включите шифрование до F2 и введите пароль дважды.
+F9 → Настройки → ZPAQ · Упаковка
+Чем больше блок, тем больше требуется памяти. При обычном добавлении F2 сохраняет другие файлы архива.
 
-Оставьте «Сохранять невыбранные файлы» включённым, если пополняете архив отдельными файлами. Иначе остальные записи будут отмечены удалёнными.)help":R"help(F9 → Command → Add to archive (F2)
+F9 → Настройки → ZPAQ · Шифрование
+Задайте пароль до выхода или включите запрос для каждого нового архива. Введите пароль, нажмите Enter и повторите его. После перезапуска потребуется новый ввод. Существующий архив сохраняет прежнюю защиту.)help":R"help(F9 → Command → Add to archive (F2)
 
 Mark files or directories, press F2 and enter an archive name. Updating an existing archive creates a snapshot when there are changes.
 
 F9 → Settings → Packing engine
 ZPAQ 7.15 supports levels 0–5. Level 0 keeps deduplication without compression. Choose zpaqfranz for method 6 (m4.5). Compression level explains each method.
 
-ZPAQ options → Packing
-Threads and block size affect memory use. To protect a new archive, enable encryption before F2 and enter the password twice.
+F9 → Settings → ZPAQ · Packing
+Larger blocks require more memory. Ordinary F2 additions preserve other files.
 
-Keep files outside selection enabled for incremental additions. Turning it off marks unselected entries as deleted.)help"},
+F9 → Settings → ZPAQ · Encryption
+Set a session password or ask for one per new archive. Type it, press Enter and repeat it. Restarting clears the key. Existing archives retain their protection.)help"},
         {'8',ru?"Распаковка и тома":"Extraction and volumes",ru?R"help(F9 → Команда → Извлечь из архива (F4)
 
 F4 на архиве извлекает его содержимое. Для отдельных файлов нажмите Enter на архиве, отметьте нужные файлы и нажмите F5.
 В диалоге задайте каталог назначения. Нажмите Tab, чтобы перейти к маске. Пустая маска пропускает все файлы. Нажмите Enter для запуска или Esc для отмены.
 
-ZPAQ хранит время изменения в UTC с точностью до секунды. В другом часовом поясе местное время может выглядеть иначе. Включите «Восстанавливать даты каталогов» в параметрах ZPAQ, чтобы вернуть записанные даты вложенных и пустых папок. При извлечении по маске даты получают вновь созданные родительские папки. Время создания и последнего доступа из архива не восстанавливается. При обычном копировании сохраняются доли секунды в пределах точности файловой системы, в Windows также сохраняется время создания.
+ZPAQ хранит время изменения в UTC с точностью до секунды. В другом часовом поясе местное время может выглядеть иначе. Включите «Восстанавливать даты каталогов» в разделе «ZPAQ · Распаковка», чтобы вернуть записанные даты вложенных и пустых папок. При извлечении по маске даты получают вновь созданные родительские папки. Время создания и последнего доступа из архива не восстанавливается. При обычном копировании сохраняются доли секунды в пределах точности файловой системы, в Windows также сохраняется время создания.
 
 При копировании и распаковке справа от имени показана скорость за последнюю секунду. Единицы меняются автоматически. При копировании учитываются переданные байты, при распаковке — обработанные блоки ZPAQ. В окне прогресса Enter, Esc, F10 или щелчок по кнопке «Отмена» открывают подтверждение. По умолчанию выбрано «Нет». Стрелки или Tab переключают ответ. Enter подтверждает выбор, Esc продолжает операцию. Уже скопированные файлы остаются на диске.
 
-После изменения размера терминала окно операции и обе панели перерисовываются автоматически. Раз в минуту экран обновляется полностью. FM проверяет размер каждого временного файла перед заменой. Для повторного чтения включите «Проверять файлы после записи (SHA1)» в разделе «Распаковка и поиск». Проверка добавляет один проход по распакованным данным и по умолчанию выключена. При несовпадении суммы файлы текущей операции не заменяются. Для сверки с исходными файлами используйте независимый список SHA1 и Alt+V.
+После изменения размера терминала окно операции и обе панели перерисовываются автоматически. Раз в минуту экран обновляется полностью. FM проверяет размер каждого временного файла перед заменой. Для повторного чтения включите «Проверять запись (SHA1)» в разделе «ZPAQ · Распаковка». Проверка добавляет один проход по распакованным данным и по умолчанию выключена. При несовпадении суммы файлы текущей операции не заменяются. Для сверки с исходными файлами используйте независимый список SHA1 и Alt+V.
 
 При распаковке внизу слева виден обработанный объём, справа — процент по текущему архиву. В узком окне общий объём скрыт. Из-за общих блоков объём обработки может отличаться от суммы размеров файлов.
 
-Параметры ZPAQ → Распаковка и поиск
+F9 → Настройки → ZPAQ · Распаковка
 Для part001.zpaq, part002.zpaq и следующих частей укажите три цифры. Поместите тома в один каталог и откройте первый. Тома доступны для чтения.
-Здесь же настраиваются даты каталогов, отображение дисков, запоминание паролей и извлечение потоков NTFS в Windows.)help":R"help(F9 → Command → Extract archive (F4)
+Здесь же настраиваются даты каталогов, отображение дисков, извлечение потоков NTFS в Windows.)help":R"help(F9 → Command → Extract archive (F4)
 
 Press F4 on an archive to extract its contents. To extract individual files, open it with Enter, mark files and press F5.
 Enter a destination and use Tab to reach the mask field. Leave it empty to include everything. Enter starts extraction and Esc cancels.
 
-ZPAQ stores modification times in UTC to the second. Local times may look different in another time zone. Enable “Restore directory timestamps” in ZPAQ options to restore recorded times for nested and empty folders. Filtered extraction also restores newly created parent folders. Archives do not restore creation or last access times. Ordinary copies retain fractional seconds where supported and preserve creation times on Windows.
+ZPAQ stores modification times in UTC to the second. Local times may look different in another time zone. Enable “Restore directory timestamps” under ZPAQ · Extraction to restore recorded times for nested and empty folders. Filtered extraction also restores newly created parent folders. Archives do not restore creation or last access times. Ordinary copies retain fractional seconds where supported and preserve creation times on Windows.
 
 Copy and extraction dialogs show the transfer rate over the last second beside the name. Units adjust automatically. Copying measures bytes transferred, extraction measures ZPAQ block processing. In the progress window, Enter, Esc, F10 or clicking Cancel asks for confirmation. No is selected by default. Use the arrow keys or Tab to change the answer. Enter confirms it and Esc resumes the operation. Completed copies remain on disk.
 
-The progress window and panels redraw on resize and refresh once a minute. FM checks each staged file size before replacement. Enable “Verify written files (SHA1)” under Extraction and search to read the output back. This optional extra pass is off by default. A mismatch stops the current batch before replacement. Use Alt+V with an independent SHA1 list to compare against the original files.
+The progress window and panels redraw on resize and refresh once a minute. FM checks each staged file size before replacement. Enable “Verify written files (SHA1)” under ZPAQ · Extraction to read the output back. This optional extra pass is off by default. A mismatch stops the current batch before replacement. Use Alt+V with an independent SHA1 list to compare against the original files.
 
 During extraction the lower left shows the data processed and the right shows the percentage for the current archive. Narrow windows omit the total. Shared blocks can make the workload differ from the combined file sizes.
 
-ZPAQ options → Extraction and search
+F9 → Settings → ZPAQ · Extraction
 For part001.zpaq, part002.zpaq and subsequent volumes, set the digit count to three. Place all volumes together and open the first. Volumes are read-only.
-This section also controls directory dates, drive masking, password retention and NTFS stream extraction on Windows.)help"},
+This section also controls directory dates, drive masking, and NTFS stream extraction on Windows.)help"},
         {'9',ru?"История и восстановление":"History and recovery",ru?R"help(F9 → Команда → История архива
 
-В настройках откройте «Параметры ZPAQ» → «История». Включите «Показывать все версии». Откройте архив и выберите папку с номером или датой снимка.
+В настройках откройте «ZPAQ · История». Включите «Показывать все версии». Откройте архив и выберите папку с номером или датой снимка.
 По умолчанию видны изменения этой версии. Включите полные снимки, чтобы увидеть всё дерево на выбранную дату. Нажмите F5 для извлечения.
 
-В обычном режиме F8 в архиве помечает записи удалёнными в новом снимке. Старые версии сохраняются. Чтобы взять прежнюю версию за основу нового обновления, включите откат при обновлении архива и выберите версию при упаковке.)help":R"help(F9 → Command → Archive history
+В обычном режиме F8 в архиве помечает записи удалёнными в новом снимке. Старые версии сохраняются. Чтобы взять прежнюю версию за основу нового обновления, в разделе «ZPAQ · Упаковка» включите выбор базовой версии и выберите версию при упаковке.)help":R"help(F9 → Command → Archive history
 
-In Settings, open ZPAQ options → History and enable Show all versions. Open the archive and choose a folder by snapshot number or date.
+In Settings, open ZPAQ · History and enable Show all versions. Open the archive and choose a folder by snapshot number or date.
 By default, each folder lists changes in that version. Enable full snapshots to see the entire tree at that date. Press F5 to extract.
 
-In normal archive view, F8 records a deletion in a new snapshot. Earlier versions remain available. Enable rollback when updating to choose a previous version as the starting point for an update.)help"},
+In normal archive view, F8 records a deletion in a new snapshot. Earlier versions remain available. Enable Ask for base version when updating under ZPAQ · Packing to choose a previous version as the starting point for an update.)help"},
         {'0',ru?"Проверка архива и поиск текста":"Test archives and find text",ru?R"help(F9 → Команда → Проверить архив
 
 Выберите архив на диске или откройте его. Команда проверяет данные архива без извлечения в выбранный каталог.
 
 F9 → Команда → Найти текст в архиве
 Введите точную строку в UTF-8. Учитывается регистр букв. Результат — список файлов, содержащих этот текст. Поиск работает с текущим состоянием индексного архива.
-Если поиск выключен, откройте «Настройки» → «Параметры ZPAQ» → «Распаковка и поиск».)help":R"help(F9 → Command → Test archive
+Поиск доступен сразу.)help":R"help(F9 → Command → Test archive
 
 Select an archive on disk or open it. This checks archive data without extracting files to the destination panel.
 
 F9 → Command → Find text in archive
 Enter an exact UTF-8 string. The search is case-sensitive and lists files containing that string in the current state of an indexed archive.
-Enable it under Settings → ZPAQ stores modification times in UTC to the second. Local times may look different in another time zone. Enable “Restore directory timestamps” in ZPAQ options to restore recorded times for nested and empty folders. Filtered extraction also restores newly created parent folders. Archives do not restore creation or last access times. Ordinary copies retain fractional seconds where supported and preserve creation times on Windows.
-
-Copy and extraction dialogs show the transfer rate over the last second beside the name. Units adjust automatically. Copying measures bytes transferred, extraction measures ZPAQ block processing. In the progress window, Enter, Esc, F10 or clicking Cancel asks for confirmation. No is selected by default. Use the arrow keys or Tab to change the answer. Enter confirms it and Esc resumes the operation. Completed copies remain on disk.
-
-The progress window and panels redraw on resize and refresh once a minute. FM checks each staged file size before replacement. Enable “Verify written files (SHA1)” under Extraction and search to read the output back. This optional extra pass is off by default. A mismatch stops the current batch before replacement. Use Alt+V with an independent SHA1 list to compare against the original files.
-
-During extraction the lower left shows the data processed and the right shows the percentage for the current archive. Narrow windows omit the total. Shared blocks can make the workload differ from the combined file sizes.
-
-ZPAQ options → Extraction and search.)help"},
-        {'B',ru?"Фоновые задания и настройки":"Background jobs and settings",ru?R"help(F9 → Настройки → Параметры ZPAQ → Дополнительно
+Search is available directly from the Command menu.)help"},
+        {'B',ru?"Фоновые задания и настройки":"Background jobs and settings",ru?R"help(F9 → Настройки → ZPAQ · Фоновые задания
 
 Включите фоновую упаковку и извлечение. Нажмите B или выберите «Команда» → «Фоновые задания». Выберите задание и нажмите Enter для запроса отмены.
-По умолчанию отмена отбрасывает незавершённое обновление. Если отключить эту настройку, уже обработанные файлы могут попасть в частичный снимок.
+При отмене упаковки из панелей незавершённое обновление отбрасывается.
 
 F9 → Настройки
 Выберите цветовую схему и язык интерфейса. «Сохранить настройки» записывает профиль zfm.ini. В «О программе» показаны версии движков и сборки.
 
 Z-PAQ File Manager (ZPAQ-fm) · © nr084
-Спасибо Matt Mahoney за ZPAQ и Franco Corbelli за zpaqfranz.)help":R"help(F9 → Settings → ZPAQ options → Advanced
+Спасибо Matt Mahoney за ZPAQ и Franco Corbelli за zpaqfranz.)help":R"help(F9 → Settings → ZPAQ · Background jobs
 
 Enable background packing and extraction. Press B or choose Command → Background jobs. Select a job and press Enter to request cancellation.
-By default, cancellation discards an incomplete update. If you disable this option, completed files may be committed in a partial snapshot.
+Cancelling packing from the panels discards the unfinished update.
 
 F9 → Settings
 Choose the color scheme and interface language. Save settings writes the zfm.ini profile. About shows the engine versions and build information.

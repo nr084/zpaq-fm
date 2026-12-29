@@ -21,6 +21,9 @@ struct Options {
 std::function<void()> workerContext(const std::filesystem::path&);
 void configure(const Options&);
 bool encrypted(const std::filesystem::path&);
+void newArchivePassword(const std::string&);
+bool useNewArchivePassword(const std::filesystem::path&);
+bool newArchivePasswordSet();
 void password(const std::filesystem::path&,const std::string&);
 bool hasPassword(const std::filesystem::path&);
 void forget(const std::filesystem::path&);

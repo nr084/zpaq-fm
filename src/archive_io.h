@@ -10,12 +10,31 @@ struct Secret {
 static thread_local std::map<fs::path,Secret> keys;
 bool hasPassword(const fs::path& path){return keys.count(identity(path))!=0;}
 void forget(const fs::path& path){if(keys.erase(identity(path)))++generation;}
+static Secret deriveSecret(const std::string& value){
+    Secret result;
+    libzpaq::SHA256 sha;
+    for(unsigned char c:value)sha.put(c);
+    std::memcpy(result.hash.data(),sha.result(),32);
+    return result;
+}
+// The optional session key is never part of Options or an INI profile.
+// Workers inherit only the key bound to their own archive.
+static thread_local std::unique_ptr<Secret> creationKey;
+void newArchivePassword(const std::string& value){
+    creationKey.reset();
+    if(!value.empty())creationKey=std::make_unique<Secret>(deriveSecret(value));
+}
+bool newArchivePasswordSet(){return bool(creationKey);}
+bool useNewArchivePassword(const fs::path& path){
+    if(!creationKey)return false;
+    keys[identity(path)]=*creationKey;
+    ++generation;
+    return true;
+}
 void password(const fs::path& path,const std::string& value){
     forget(path);
     if(value.empty())return;
-    libzpaq::SHA256 sha;
-    for(unsigned char c:value)sha.put(c);
-    std::memcpy(keys[identity(path)].hash.data(),sha.result(),32);
+    keys[identity(path)]=deriveSecret(value);
     ++generation;
 }
 bool encrypted(const fs::path& path){

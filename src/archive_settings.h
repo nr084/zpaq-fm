@@ -3,46 +3,48 @@ struct ArchiveSetting {
     int group;const char *id,*initial,*ru,*en;
     enum Type{toggle,threads,block,digits,text,number,rgb} kind=toggle;
 };
+// Negative groups are profile/CLI compatibility keys, never menu entries.
+static bool panelMode=false;
 static const ArchiveSetting archiveSettings[]={
-    {0,"Threads","1","Потоки сжатия","Compression threads",ArchiveSetting::threads},
+    {-1,"Threads","1","","",ArchiveSetting::threads},
     {0,"BlockSize","255","Размер блока","Block size",ArchiveSetting::block},
-    {0,"BlockSizeOvr","0","Расширенный выбор блоков","Extended block sizes"},
-    {0,"ForceAddIdenticalFiles","0","Проверять содержимое при совпадении дат","Compare contents even if dates match"},
-    {0,"KeepDeletedFiles","1","Сохранять невыбранные файлы","Keep files outside selection"},
+    {-1,"BlockSizeOvr","0","",""},
+    {0,"ForceAddIdenticalFiles","0","Сравнивать содержимое файлов","Compare contents even if dates match"},
+    {-1,"KeepDeletedFiles","1","",""},
     {0,"AlwaysStoreFullPaths","0","Записывать полные пути","Store full paths"},
 #ifdef _WIN32
     {0,"StoreDriveLetters","0","Сохранять диск или имя сервера","Store drive or server name"},
     {0,"StoreAds","0","Записывать потоки NTFS","Store NTFS streams"},
 #endif
-    {0,"Encrypt","0","Шифровать новые архивы","Encrypt new archives"},
+    {-1,"Encrypt","0","",""},
     {1,"ShowAllVersions","0","Показывать все версии","Show all versions"},
     {1,"ShowVersionsAsDate","0","Называть версии по дате","Use dates as version names"},
     {1,"VersionsDateString","$Y-$M-$D-$h-$m-$s","Шаблон даты UTC","UTC date template",ArchiveSetting::text},
     {1,"ShowArchiveDefaultView","0","Папка текущего состояния","Latest state folder"},
-    {1,"DefaultViewDirName","00000000","Имя текущей папки","Latest folder name",ArchiveSetting::text},
-    {1,"DefaultViewIncludeDeleted","0","Показывать удалённые в текущей папке","Include deleted in latest folder"},
+    {1,"DefaultViewDirName","00000000","Имя папки текущего состояния","Latest folder name",ArchiveSetting::text},
+    {1,"DefaultViewIncludeDeleted","0","Включать удалённые файлы","Include deleted in latest folder"},
     {1,"MaskEmptyVersions","0","Скрывать пустые версии","Hide empty versions"},
-    {1,"FullStateExtraction","0","Полные снимки вместо изменений","Full snapshots instead of changes"},
-    {1,"CustomUntilListing","0","Отдельная папка выбранной версии","Custom snapshot folder"},
+    {1,"FullStateExtraction","0","Показывать снимки целиком","Full snapshots instead of changes"},
+    {1,"CustomUntilListing","0","Добавить папку для одной версии","Custom snapshot folder"},
     {1,"CustomUntilDirName","_Until","Имя папки версии","Snapshot folder name",ArchiveSetting::text},
     {1,"UntilVersion","1","Номер версии для папки","Snapshot number",ArchiveSetting::number},
-    {1,"RollbackSupport","0","Откат при обновлении архива","Rollback when updating"},
-    {2,"VerifyWritten","0","Проверять файлы после записи (SHA1)","Verify written files (SHA1)"},
+    {0,"RollbackSupport","0","Выбирать базовую версию для F2","Ask for base version when updating"},
+    {2,"VerifyWritten","0","Проверять запись (SHA1)","Verify written files (SHA1)"},
     {2,"SetDirDates","1","Восстанавливать даты каталогов","Restore directory timestamps"},
     {2,"MaskDriveLetters","1","Скрывать диск или имя сервера","Mask drive or server name"},
 #ifdef _WIN32
     {2,"ExtractAds","0","Извлекать потоки NTFS","Restore NTFS streams"},
 #endif
-    {2,"MultiPartDigits","0","Цифр в номере тома","Volume number digits",ArchiveSetting::digits},
-    {2,"SupportTextSearch","1","Поиск текста в архиве","Search file contents"},
-    {2,"RememberPassword","0","Помнить пароль до выхода","Remember password until exit"},
-    {3,"Color1","255","Цвет оценки памяти (RGB)","Memory estimate color (RGB)",ArchiveSetting::rgb},
-    {3,"Color2","16711680","Цвет предупреждения (RGB)","Warning color (RGB)",ArchiveSetting::rgb},
+    {2,"MultiPartDigits","0","Нумерация томов","Volume numbering",ArchiveSetting::digits},
+    {-1,"SupportTextSearch","1","",""},
+    {-1,"RememberPassword","0","",""},
+    {-1,"Color1","255","","",ArchiveSetting::rgb},
+    {-1,"Color2","16711680","","",ArchiveSetting::rgb},
     {3,"Background","0","Упаковка и извлечение в фоне","Pack and extract in background"},
-    {3,"MemoryWarning","1","Предупреждать о расходе памяти","Warn about high memory use"},
-    {3,"BackgroundOpWarning","1","Предупреждать о параллельной записи","Warn about concurrent writes"},
-    {3,"DiscardPackAbort","1","Отменять всю незавершённую запись","Discard incomplete update on cancel"},
-    {3,"CompressionBlockStats","0","Статистика после упаковки","Show compression statistics"}
+    {0,"MemoryWarning","1","Предупреждать о расходе памяти","Warn about high memory use"},
+    {3,"BackgroundOpWarning","1","Подтверждать параллельный запуск","Confirm concurrent background jobs"},
+    {-1,"DiscardPackAbort","1","",""},
+    {0,"CompressionBlockStats","0","Статистика после упаковки","Show compression statistics"}
 };
 static bool validOption(const ArchiveSetting& item,const std::string& value){
     if(item.kind==ArchiveSetting::text)return !value.empty() && value.size()<=128 &&
@@ -72,10 +74,14 @@ static zfm::archive::Options currentOptions(){
     auto& p=gSettings.plugin;
     for(auto& item:archiveSettings)if(!validOption(item,p[item.id]))p[item.id]=item.initial;
     zfm::archive::Options o;
-    o.threads=std::min(std::stoi(p["Threads"]),sizeof(void*)==4?2:32);
-    o.block=std::stoi(p["BlockSize"]);o.digits=std::stoi(p["MultiPartDigits"]);
+    o.threads=panelMode?1:std::min(std::stoi(p["Threads"]),sizeof(void*)==4?2:32);
+    o.block=std::stoi(p["BlockSize"]);
+    if(panelMode && o.block>(sizeof(void*)==4?6u:9u))o.block=255;
+    o.digits=std::stoi(p["MultiPartDigits"]);
     o.force=enabled("ForceAddIdenticalFiles");o.keep=enabled("KeepDeletedFiles");
-    o.discard=enabled("DiscardPackAbort");o.directoryDates=enabled("SetDirDates");
+    // F2 is additive. Only explicit deletion (F8) removes other entries.
+    if(panelMode)o.keep=true;
+    o.discard=panelMode || enabled("DiscardPackAbort");o.directoryDates=enabled("SetDirDates");
     o.verifyWritten=enabled("VerifyWritten");
     o.maskDrives=enabled("MaskDriveLetters");o.fullPaths=enabled("AlwaysStoreFullPaths");
 #ifdef _WIN32

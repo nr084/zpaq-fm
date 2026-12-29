@@ -1054,6 +1054,16 @@ FormResult form(const std::string& title, const std::string& prompt,
     const bool two=!secondPrompt.empty();
     const int actions=two?6:4;
     std::string first=initial,second=secondInitial;
+    struct ClearFields {
+        bool secret;
+        std::string &a,&b;
+        ~ClearFields(){
+            if(secret)for(auto field:{&a,&b}){
+                volatile char* bytes=field->data();
+                for(size_t i=0;i<field->size();++i)bytes[i]=0;
+            }
+        }
+    } clear{secret,first,second};
     bool editingSecond=false;
     size_t button = 0;
     for (;;) {
@@ -1115,6 +1125,9 @@ FormResult form(const std::string& title, const std::string& prompt,
         }
         if(two && (c==9 || c==keyUp || c==keyDown)){editingSecond=!editingSecond;continue;}
         if(c==9)c=keyRight;
+        if(secret && two && c==13 && !editingSecond && button==0 && second.empty()){
+            editingSecond=true;continue;
+        }
         if(c==13)return finishForm(button==0,first,second);
         if(c==27)return finishForm(false,first,second);
         auto& value=editingSecond?second:first;

@@ -601,26 +601,30 @@ static void addArchive(Panel& left,Panel& right,int active){
             int action=zfm::console::select(russian()?"Архив уже существует":"Archive already exists",choices,themePanel(),0);if(action<0||action==2)return;
             if(action==1){std::string replacement=dialogForm(russian()?"Добавить в архив":"Add to archive",russian()?"Имя нового архива":"New archive name",pathText(target));if(replacement.empty())return;target=source.cwd/fs::u8path(replacement);if(!target.has_extension())target+=".zpaq";if(fs::exists(target)){errorMsg(russian()?"Ошибка":"Error",russian()?"Архив с таким именем уже существует":"An archive with this name already exists");return;}}
         }
+        if(fs::exists(target) && enabled("Encrypt") && !zfm::archive::encrypted(target) &&
+           !confirmDialog(russian()?"Без шифрования":"No encryption",
+                russian()?"Архив не зашифрован. Добавить файлы без пароля?":
+                          "This archive is unencrypted. Add files without a password?"))return;
         if(!fs::exists(target)){
             if(!release.path.empty() && release.path!=target)zfm::archive::forget(release.path);
             release.path=target;
             if(!unlock(target,true))return;
         }
-        auto opts=currentOptions();
         const int level=configuredLevel();
         auto estimate=estimateMiB();
         if(enabled("MemoryWarning") && estimate>=1024 &&
            !confirmDialog(russian()?"Память":"Memory",std::to_string(estimate)+(russian()?" МиБ или больше. Продолжить?":" MiB or more. Continue?")))return;
-        if(fs::exists(target) && !opts.keep &&
-           !confirmDialog(russian()?"Новый снимок":"New snapshot",russian()?"Пометить невыбранные файлы удалёнными?":"Mark unselected files as deleted?"))return;
         int rollback=0;
         if(fs::exists(target) && enabled("RollbackSupport")){
             auto v=dialogForm(russian()?"Откат":"Rollback",russian()?"Базовая версия (0 — последняя)":"Base version (0 for latest)","0");
             if(v.empty())return;
             if(v.size()>8 || v.find_first_not_of("0123456789")!=std::string::npos)throw std::runtime_error("Invalid version");
             rollback=std::stoi(v);
+            if(rollback && !confirmDialog(russian()?"Базовая версия":"Base version",
+                russian()?"В новом снимке будут отменены более поздние изменения. Продолжить?":
+                          "The new snapshot will undo later changes. Continue?"))return;
         }
-        if(enabled("BackgroundOpWarning") && fs::exists(fs::path(target)+=".zfm-lock"))
+        if(fs::exists(fs::path(target)+=".zfm-lock"))
             throw std::runtime_error(russian()?"Другая запись ещё не завершена":"Another writer is active");
         std::vector<fs::path> paths;
         for(auto& name:names)paths.push_back(source.cwd/fs::u8path(name));
@@ -1046,66 +1050,99 @@ static void menuFileAction(Panel& left,Panel& right,int active,size_t item,bool&
     if(item==9){leave=true;return;}
 }
 
-static void configurationDialog(Panel& left,Panel& right,int active,int initialChoice=-1){
-    int selected=0;
-    const bool oneShot=initialChoice>=0;
-    for(;;){
-        std::vector<std::string> items=russian()?std::vector<std::string>{"Движок упаковки...","Цветовая схема...","Язык интерфейса...","Уровень сжатия...","Алгоритм контрольных сумм...","Подтверждение удаления...","О программе...","Сохранить настройки","Параметры ZPAQ...","Закрыть"}:std::vector<std::string>{"Packing engine...","Color scheme...","Interface language...","Compression level...","Checksum algorithm...","Delete confirmation...","About...","Save settings","ZPAQ options...","Close"};
-        int choice=oneShot?initialChoice:zfm::console::select(russian()?"Конфигурация ZPAQ-fm":"ZPAQ-fm configuration",items,themePanel(),std::min(selected,(int)items.size()-1));
-        if(choice<0||choice==9)break;
-        selected=choice;
-        if(choice==0){
-            int n=zfm::console::horizontalPair(russian()?"Движок упаковки":"Packing engine",
-                "ZPAQ 7.15","zpaqfranz 66.1",gSettings.engine=="franz"?1:0);
-            if(n>=0)gSettings.engine=n==0?"classic":"franz";
+enum class SettingAction { Engine,Theme,Language,Level,Checksum,Delete,About,Save,
+                           Pack,History,Extract,Jobs,Encryption,Rule };
+struct SettingCommand {SettingAction action;const char *ru,*en;};
+static const SettingCommand settingsMenu[]={
+    {SettingAction::Engine,"Движок упаковки...","Packing engine..."},
+    {SettingAction::Level,"Уровень сжатия...","Compression level..."},
+    {SettingAction::Pack,"ZPAQ · Упаковка...","ZPAQ · Packing..."},
+    {SettingAction::Encryption,"ZPAQ · Шифрование","ZPAQ · Encryption"},
+    {SettingAction::History,"ZPAQ · История...","ZPAQ · History..."},
+    {SettingAction::Extract,"ZPAQ · Распаковка...","ZPAQ · Extraction..."},
+    {SettingAction::Jobs,"ZPAQ · Фоновые задания...","ZPAQ · Background jobs..."},
+    {SettingAction::Rule,"──","──"},
+    {SettingAction::Checksum,"Алгоритм контрольных сумм...","Checksum algorithm..."},
+    {SettingAction::Delete,"Подтверждение удаления...","Delete confirmation..."},
+    {SettingAction::Theme,"Цветовая схема...","Color scheme..."},
+    {SettingAction::Language,"Язык интерфейса...","Interface language..."},
+    {SettingAction::Rule,"──","──"},
+    {SettingAction::Save,"Сохранить настройки","Save settings"},
+    {SettingAction::About,"О программе...","About..."}
+};
+static std::vector<std::string> settingsLabels(){
+    std::vector<std::string> labels;
+    for(const auto& item:settingsMenu){
+        std::string name=russian()?item.ru:item.en;
+        if(item.action==SettingAction::Encryption){
+            if(!enabled("Encrypt"))name+=russian()?" · выкл.":" · off";
+            else if(zfm::archive::newArchivePasswordSet())name+=russian()?" · сеанс":" · session";
+            else name+=russian()?" · запрос":" · ask";
         }
-        else if(choice==1){
-            std::vector<std::string> themes;
-            for(const auto& scheme:zfm::palettes)themes.emplace_back(scheme.name);
-            const int n=zfm::console::select(russian()?"Цветовая схема":"Color scheme",themes,themePanel(),zfm::paletteIndex(gSettings.theme));
-            if(n>=0)gSettings.theme=zfm::palettes[n].id;
-        }
-        else if(choice==2){std::vector<std::string> langs={"Русский","English"};int n=zfm::console::select("Language / Язык",langs,themePanel(),russian()?0:1);if(n>=0)gSettings.lang=n==0?"ru":"en";}
-        else if(choice==3){
-            // Adapted from the WCX language resources 5001 and 5016.
-            using Items=std::vector<zfm::console::DescribedItem>;
-            Items levels=russian()?Items{
-                {"0 (только дедупликация)","Новые данные сохраняются без сжатия. Повторяющиеся фрагменты записываются только один раз."},
-                {"1 (быстро)","LZ77 ищет повторы в данных. Распаковка очень быстрая."},
-                {"2 (быстро)","LZ77 тщательнее ищет повторяющиеся фрагменты. Распаковка остаётся очень быстрой."},
-                {"3 (медленно)","LZ77 с контекстной моделью или преобразование BWT. Распаковка немного быстрее сжатия."},
-                {"4 (медленно)","Применяется LZ77 с контекстной моделью, BWT или сама контекстная модель. Скорости сжатия и распаковки близки."},
-                {"5 (очень медленно)","Контекстная модель пытается сжать даже плохо сжимаемые данные. Сжатие и распаковка занимают примерно одинаковое время."}
-            }:Items{
-                {"0 (deduplication only)","Stores new data without compression. Duplicate fragments are stored only once."},
-                {"1 (fast)","LZ77 finds repeated data and offers very fast decompression."},
-                {"2 (fast)","LZ77 searches more thoroughly for repeated data. Decompression remains very fast."},
-                {"3 (slow)","Uses LZ77 with context modeling or the Burrows-Wheeler transform (BWT). Decompression is slightly faster than compression."},
-                {"4 (slow)","Uses LZ77 with context modeling, BWT or context modeling alone. Compression and decompression speeds are similar."},
-                {"5 (very slow)","Context modeling tries to compress even data that appears incompressible. Compression and decompression take similar time."}
-            };
-            if(gSettings.engine=="franz")levels.push_back({"6 (zpaqfranz m4.5)",russian()?
-                "К методу 4 добавлены контексты для структурированных данных. Архив может получиться меньше, но сжатие займёт больше времени.":
-                "Extends method 4 with extra contexts for structured data. It can produce smaller archives at the cost of slower compression."});
-            const int n=zfm::console::describedSelect(russian()?"Уровень сжатия":"Compression level",
-                russian()?"Описание метода":"Method description",levels,configuredLevel(),[&]{
-                    const auto [width,height]=terminalSize();
-                    drawDesktop(left,right,active,width,height,-1);
-                });
-            if(n>=0)gSettings.plugin["CompressionLevel"]=std::to_string(n);
-        }
-        else if(choice==4){
-            int n=zfm::console::select(russian()?"Алгоритм контрольных сумм":"Checksum algorithm",
-                                       checksumAlgorithms,themePanel(),checksumIndex());
-            if(n>=0)gSettings.plugin["ChecksumAlgorithm"]=checksumAlgorithms[n];
-        }
-        else if(choice==5){std::vector<std::string> values=russian()?std::vector<std::string>{"Да","Нет"}:std::vector<std::string>{"Yes","No"};int n=zfm::console::select(russian()?"Подтверждение удаления":"Delete confirmation",values,themePanel(),gSettings.plugin["ConfirmDelete"]=="0"?1:0);if(n>=0)gSettings.plugin["ConfirmDelete"]=n==0?"1":"0";}
-        else if(choice==6){about();if(oneShot)break;continue;}
-
-        else if(choice==8){archiveSettingsDialog(left,right,active);if(oneShot)break;continue;}
-        if(!zfm::console::lastDialogCancelled()){applyOptions();saveSettings();}
-        if(oneShot)break;
+        labels.push_back(name);
     }
+    return labels;
+}
+static void configurationDialog(Panel& left,Panel& right,int active,SettingAction choice){
+    using A=SettingAction;
+    switch(choice){
+        case A::Rule:return;
+        case A::Pack:return archiveSettingsDialog(left,right,active,0);
+        case A::History:return archiveSettingsDialog(left,right,active,1);
+        case A::Extract:return archiveSettingsDialog(left,right,active,2);
+        case A::Jobs:return archiveSettingsDialog(left,right,active,3);
+        case A::Encryption:return encryptionDialog();
+        case A::About:return about();
+        case A::Save:return saveSettings();
+        default:break;
+    }
+    if(choice==A::Engine){
+        int n=zfm::console::horizontalPair(russian()?"Движок упаковки":"Packing engine",
+            "ZPAQ 7.15","zpaqfranz 66.1",gSettings.engine=="franz"?1:0);
+        if(n>=0)gSettings.engine=n==0?"classic":"franz";
+    }
+    else if(choice==A::Theme){
+        std::vector<std::string> themes;
+        for(const auto& scheme:zfm::palettes)themes.emplace_back(scheme.name);
+        const int n=zfm::console::select(russian()?"Цветовая схема":"Color scheme",themes,themePanel(),zfm::paletteIndex(gSettings.theme));
+        if(n>=0)gSettings.theme=zfm::palettes[n].id;
+    }
+    else if(choice==A::Language){std::vector<std::string> langs={"Русский","English"};int n=zfm::console::select("Language / Язык",langs,themePanel(),russian()?0:1);if(n>=0)gSettings.lang=n==0?"ru":"en";}
+    else if(choice==A::Level){
+        // Adapted from the WCX language resources 5001 and 5016.
+        using Items=std::vector<zfm::console::DescribedItem>;
+        Items levels=russian()?Items{
+            {"0 (только дедупликация)","Новые данные сохраняются без сжатия. Повторяющиеся фрагменты записываются только один раз."},
+            {"1 (быстро)","LZ77 ищет повторы в данных. Распаковка очень быстрая."},
+            {"2 (быстро)","LZ77 тщательнее ищет повторяющиеся фрагменты. Распаковка остаётся очень быстрой."},
+            {"3 (медленно)","LZ77 с контекстной моделью или преобразование BWT. Распаковка немного быстрее сжатия."},
+            {"4 (медленно)","Применяется LZ77 с контекстной моделью, BWT или сама контекстная модель. Скорости сжатия и распаковки близки."},
+            {"5 (очень медленно)","Контекстная модель пытается сжать даже плохо сжимаемые данные. Сжатие и распаковка занимают примерно одинаковое время."}
+        }:Items{
+            {"0 (deduplication only)","Stores new data without compression. Duplicate fragments are stored only once."},
+            {"1 (fast)","LZ77 finds repeated data and offers very fast decompression."},
+            {"2 (fast)","LZ77 searches more thoroughly for repeated data. Decompression remains very fast."},
+            {"3 (slow)","Uses LZ77 with context modeling or the Burrows-Wheeler transform (BWT). Decompression is slightly faster than compression."},
+            {"4 (slow)","Uses LZ77 with context modeling, BWT or context modeling alone. Compression and decompression speeds are similar."},
+            {"5 (very slow)","Context modeling tries to compress even data that appears incompressible. Compression and decompression take similar time."}
+        };
+        if(gSettings.engine=="franz")levels.push_back({"6 (zpaqfranz m4.5)",russian()?
+            "К методу 4 добавлены контексты для структурированных данных. Архив может получиться меньше, но сжатие займёт больше времени.":
+            "Extends method 4 with extra contexts for structured data. It can produce smaller archives at the cost of slower compression."});
+        const int n=zfm::console::describedSelect(russian()?"Уровень сжатия":"Compression level",
+            russian()?"Описание метода":"Method description",levels,configuredLevel(),[&]{
+                const auto [width,height]=terminalSize();
+                drawDesktop(left,right,active,width,height,-1);
+            });
+        if(n>=0)gSettings.plugin["CompressionLevel"]=std::to_string(n);
+    }
+    else if(choice==A::Checksum){
+        int n=zfm::console::select(russian()?"Алгоритм контрольных сумм":"Checksum algorithm",
+                                   checksumAlgorithms,themePanel(),checksumIndex());
+        if(n>=0)gSettings.plugin["ChecksumAlgorithm"]=checksumAlgorithms[n];
+    }
+    else if(choice==A::Delete){std::vector<std::string> values=russian()?std::vector<std::string>{"Да","Нет"}:std::vector<std::string>{"Yes","No"};int n=zfm::console::select(russian()?"Подтверждение удаления":"Delete confirmation",values,themePanel(),gSettings.plugin["ConfirmDelete"]=="0"?1:0);if(n>=0)gSettings.plugin["ConfirmDelete"]=n==0?"1":"0";}
+    if(!zfm::console::lastDialogCancelled()){applyOptions();saveSettings();}
 }
 static void drawFunctionBar(int W,int H);
 static std::string selectionInfo(const Panel&,size_t);
@@ -1188,7 +1225,7 @@ static int topMenu(Panel& left,Panel& right,int active,int requestedCategory=-1)
         if(c==0||c==4)return russian()?std::vector<std::string>{"Выбор диска...","Формат списка...","Порядок сортировки...","Фильтр...","────────────────────────","Перечитать панель"}:std::vector<std::string>{"Select drive...","Listing format...","Sort order...","Filter...","────────────────────────","Reread panel"};
         if(c==1)return russian()?std::vector<std::string>{"Просмотр","────────────────────────","Копирование","Переименование","Создание каталога","Удалить","────────────────────────","Распаковать из архива","────────────────────────","Выход"}:std::vector<std::string>{"View","────────────────────────","Copy","Rename","Create directory","Delete","────────────────────────","Unpack archive","────────────────────────","Exit"};
         if(c==2)return russian()?std::vector<std::string>{"Добавить в архив...","Извлечь из архива...","────────────────────────","Выделить по маске...","Снять выделение по маске...","Инвертировать выбор","Выделить все","Снять выделение со всех","────────────────────────","Создать контрольные суммы...","Проверить контрольные суммы...","История архива...","Проверить архив","Найти текст в архиве...","Фоновые задания..."}:std::vector<std::string>{"Add to archive...","Extract archive...","────────────────────────","Select by mask...","Unselect by mask...","Invert selection","Select all","Unselect all","────────────────────────","Create checksums...","Verify checksums...","Archive history...","Test archive","Find text in archive...","Background jobs..."};
-        return russian()?std::vector<std::string>{"Движок упаковки...","Цветовая схема...","Язык интерфейса...","Уровень сжатия...","Алгоритм контрольных сумм...","Подтверждение удаления...","О программе...","Сохранить настройки","Параметры ZPAQ..."}:std::vector<std::string>{"Packing engine...","Color scheme...","Interface language...","Compression level...","Checksum algorithm...","Delete confirmation...","About...","Save settings","ZPAQ options..."};
+        return settingsLabels();
     };
     auto items=itemsFor(cat);
     size_t menuTop=0;
@@ -1302,7 +1339,8 @@ static int topMenu(Panel& left,Panel& right,int active,int requestedCategory=-1)
                 else if(cur>=11)archiveCommand(q,int(cur));
             }
             else if(cat==3){
-                if(cur<9)configurationDialog(left,right,active,(int)cur);
+                configurationDialog(left,right,active,settingsMenu[cur].action);
+                items=itemsFor(cat);
             }
             if(leave)return zfm::console::keyF10;
             if(!zfm::console::lastDialogCancelled())return 0;
@@ -1471,6 +1509,8 @@ int main(int argc, char** argv) try {
             return v>0 && zfm::archive::pack(fs::u8path(argv[2]),{},configuredLevel(),stats,{},v)?0:2;
         }
     } catch (const std::exception& e) { std::cerr<<"ZPAQ-fm: "<<e.what()<<"\n"; return 2; }
+    panelMode=true;
+    applyOptions();
     Panel p[2];
     p[0].cwd=p[1].cwd=fs::current_path();
     int a=0;
@@ -1558,9 +1598,9 @@ int main(int argc, char** argv) try {
         else if(c==1000+'G') q.cursor=0;
         else if(c==1000+'O' && !q.items.empty()) q.cursor=q.items.size()-1;
         else if(c=='\t') a=1-a;
-        else if(c==8 && q.archive) { if(!q.archivePrefix.empty()){auto pos=q.archivePrefix.find_last_of('/',q.archivePrefix.size()-2);q.archivePrefix=pos==std::string::npos?std::string{}:q.archivePrefix.substr(0,pos+1);scan(q);}else{fs::path oldArchive=q.archivePath.filename();if(!enabled("RememberPassword") && (!o.archive || o.archivePath!=q.archivePath))zfm::archive::forget(q.archivePath);q.archive=false;q.cwd=q.archivePath.parent_path();q.archivePath.clear();scan(q);for(size_t i=0;i<q.items.size();++i)if(q.items[i].name==pathText(oldArchive)){q.cursor=i;break;}} }
+        else if(c==8 && q.archive) { if(!q.archivePrefix.empty()){auto pos=q.archivePrefix.find_last_of('/',q.archivePrefix.size()-2);q.archivePrefix=pos==std::string::npos?std::string{}:q.archivePrefix.substr(0,pos+1);scan(q);}else{fs::path oldArchive=q.archivePath.filename();if(!o.archive || o.archivePath!=q.archivePath)zfm::archive::forget(q.archivePath);q.archive=false;q.cwd=q.archivePath.parent_path();q.archivePath.clear();scan(q);for(size_t i=0;i<q.items.size();++i)if(q.items[i].name==pathText(oldArchive)){q.cursor=i;break;}} }
         else if(c==' ') { if(q.cursor<q.items.size() && q.items[q.cursor].name!="..")q.items[q.cursor].marked=!q.items[q.cursor].marked; }
-        else if(c==13 && q.cursor<q.items.size()) { auto n=q.items[q.cursor]; if(!q.archive&&!n.dir&&isChecksumName(n.name)){checksumDialog(p[0],p[1],a,true);} else if(q.archive&&n.name==".."){if(!q.archivePrefix.empty()){auto pos=q.archivePrefix.find_last_of('/',q.archivePrefix.size()-2);q.archivePrefix=pos==std::string::npos?std::string{}:q.archivePrefix.substr(0,pos+1);scan(q);}else{fs::path oldArchive=q.archivePath.filename();if(!enabled("RememberPassword") && (!o.archive || o.archivePath!=q.archivePath))zfm::archive::forget(q.archivePath);q.archive=false;q.cwd=q.archivePath.parent_path();q.archivePath.clear();scan(q);for(size_t i=0;i<q.items.size();++i)if(q.items[i].name==pathText(oldArchive)){q.cursor=i;break;}}} else if(q.archive&&n.dir){auto child=q;child.archivePrefix+=n.name+"/";scan(child);q=std::move(child);} else if(!q.archive&&n.dir){if(n.name==".."){fs::path oldDir=q.cwd.filename();q.cwd=q.cwd.parent_path();scan(q);for(size_t i=0;i<q.items.size();++i)if(q.items[i].name==pathText(oldDir)){q.cursor=i;break;}}else{q.cwd/=fs::u8path(n.name);scan(q);}} else if(!q.archive&&isArchiveName(n.name)){openArchive(q,n.name);} }
+        else if(c==13 && q.cursor<q.items.size()) { auto n=q.items[q.cursor]; if(!q.archive&&!n.dir&&isChecksumName(n.name)){checksumDialog(p[0],p[1],a,true);} else if(q.archive&&n.name==".."){if(!q.archivePrefix.empty()){auto pos=q.archivePrefix.find_last_of('/',q.archivePrefix.size()-2);q.archivePrefix=pos==std::string::npos?std::string{}:q.archivePrefix.substr(0,pos+1);scan(q);}else{fs::path oldArchive=q.archivePath.filename();if(!o.archive || o.archivePath!=q.archivePath)zfm::archive::forget(q.archivePath);q.archive=false;q.cwd=q.archivePath.parent_path();q.archivePath.clear();scan(q);for(size_t i=0;i<q.items.size();++i)if(q.items[i].name==pathText(oldArchive)){q.cursor=i;break;}}} else if(q.archive&&n.dir){auto child=q;child.archivePrefix+=n.name+"/";scan(child);q=std::move(child);} else if(!q.archive&&n.dir){if(n.name==".."){fs::path oldDir=q.cwd.filename();q.cwd=q.cwd.parent_path();scan(q);for(size_t i=0;i<q.items.size();++i)if(q.items[i].name==pathText(oldDir)){q.cursor=i;break;}}else{q.cwd/=fs::u8path(n.name);scan(q);}} else if(!q.archive&&isArchiveName(n.name)){openArchive(q,n.name);} }
         else if(c==zfm::console::keyF1) help(p[0],p[1],a); else if(c=='a'||c=='A') about(); else if(c==1000+60) addArchive(p[0],p[1],a);
         else if(c==1000+61)viewEntry(q);
         else if(c==1000+62) { unpackSelection(q,o); }
